@@ -1,0 +1,41 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build release
+        run: cargo build --release
+
+      - name: Get version from tag
+        id: version
+        shell: bash
+        run: echo "VERSION=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: HotMic ${{ steps.version.outputs.VERSION }}
+          body: |
+            ## HotMic ${{ steps.version.outputs.VERSION }}
+
+            Download `hotmic.exe` below and run it - no installation required.
+
+            See [README](https://github.com/jodavan/hotmic#readme) for usage instructions.
+          files: target/release/hotmic.exe
+          draft: false
+          prerelease: false

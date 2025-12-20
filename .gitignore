@@ -1,0 +1,31 @@
+# Build artifacts
+/target
+
+# IDE and editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS files
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Debug output
+*.txt
+*.log
+
+# Environment files
+.env
+.env.*
+
+# Claude Code settings
+.claude/
+
+# Test artifacts
+test_output/
+
+# Local build scripts
+*.bat
