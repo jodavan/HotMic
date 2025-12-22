@@ -115,7 +115,7 @@ HotMic:
 - Does NOT record audio
 - Does NOT send data anywhere
 - Only measures volume levels locally
-- Stores settings in a local JSON file
+- Stores settings in `%APPDATA%\HotMic\config.json`
 
 ---
 
@@ -128,6 +128,8 @@ cargo build --release
 ```
 
 Requires Rust toolchain. Output: `target/release/hotmic.exe`
+
+See [CLAUDE.md](CLAUDE.md) for architecture and development details.
 
 ---
 
