@@ -60,6 +60,16 @@ In Settings, go to the **Notifications** tab to:
 - Enable/disable sound alerts
 - Choose a Windows system sound or pick your own WAV file
 
+### Windows SmartScreen Warning
+
+When you first run `hotmic.exe`, Windows may show a "Windows protected your PC" warning.
+
+To run the app:
+1. Click **"More info"**
+2. Click **"Run anyway"**
+
+Alternatively you can [build from source](#building-from-source) if you prefer.
+
 ---
 
 ## How It Works
