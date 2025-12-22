@@ -5,7 +5,7 @@ edition = "2021"
 description = "PTT Mute Detector - Never talk to yourself again"
 authors = ["Naurium Pty Ltd"]
 license = "MIT"
-repository = "https://github.com/jodavan/hotmic"
+repository = "https://github.com/jodavan/HotMic"
 
 [dependencies]
 # Windows API bindings

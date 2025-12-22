@@ -10,7 +10,7 @@
 
 I was mid-sentence in a Discord call when my friend interrupted: "Uh... you're muted."
 
-Turns out I'd been delivering an Oscar-worthy monologue to absolutely no one for the past 30 seconds.
+Turns out I'd been delivering an Oscar-worthy monologue to absolutely no one for the past 30 seconds, but had muted my microphone on the actual headset.
 
 After this happened for the hundredth time, I decided to fix it.
 
@@ -43,7 +43,7 @@ You can enable any combination of these in the settings.
 
 ## Quick Start
 
-1. **Download** `hotmic.exe` from [Releases](https://github.com/jodavan/hotmic/releases)
+1. **Download** `hotmic.exe` from [Releases](https://github.com/jodavan/HotMic/releases)
 2. **Run it** - appears in your system tray
 3. **Done** - works immediately with Caps Lock as default PTT
 
@@ -59,6 +59,16 @@ In Settings, go to the **Notifications** tab to:
 - Enable/disable the popup overlay
 - Enable/disable sound alerts
 - Choose a Windows system sound or pick your own WAV file
+
+### Windows SmartScreen Warning
+
+When you first run `hotmic.exe`, Windows may show a "Windows protected your PC" warning.
+
+To run the app:
+1. Click **"More info"**
+2. Click **"Run anyway"**
+
+Alternatively you can [build from source](#building-from-source) if you prefer.
 
 ---
 
@@ -105,19 +115,21 @@ HotMic:
 - Does NOT record audio
 - Does NOT send data anywhere
 - Only measures volume levels locally
-- Stores settings in a local JSON file
+- Stores settings in `%APPDATA%\HotMic\config.json`
 
 ---
 
 ## Building from Source
 
 ```bash
-git clone https://github.com/jodavan/hotmic.git
+git clone https://github.com/jodavan/HotMic.git
 cd hotmic
 cargo build --release
 ```
 
 Requires Rust toolchain. Output: `target/release/hotmic.exe`
+
+See [CLAUDE.md](CLAUDE.md) for architecture and development details.
 
 ---
 
