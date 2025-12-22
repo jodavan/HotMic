@@ -10,7 +10,7 @@
 
 I was mid-sentence in a Discord call when my friend interrupted: "Uh... you're muted."
 
-Turns out I'd been delivering an Oscar-worthy monologue to absolutely no one for the past 30 seconds.
+Turns out I'd been delivering an Oscar-worthy monologue to absolutely no one for the past 30 seconds, but had muted my microphone on the actual headset.
 
 After this happened for the hundredth time, I decided to fix it.
 
