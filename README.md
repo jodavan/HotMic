@@ -43,7 +43,7 @@ You can enable any combination of these in the settings.
 
 ## Quick Start
 
-1. **Download** `hotmic.exe` from [Releases](https://github.com/jodavan/hotmic/releases)
+1. **Download** `hotmic.exe` from [Releases](https://github.com/jodavan/HotMic/releases)
 2. **Run it** - appears in your system tray
 3. **Done** - works immediately with Caps Lock as default PTT
 
@@ -122,7 +122,7 @@ HotMic:
 ## Building from Source
 
 ```bash
-git clone https://github.com/jodavan/hotmic.git
+git clone https://github.com/jodavan/HotMic.git
 cd hotmic
 cargo build --release
 ```

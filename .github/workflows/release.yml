@@ -40,7 +40,7 @@ jobs:
 
             Download `hotmic.exe` below and run it - no installation required.
 
-            See [README](https://github.com/jodavan/hotmic#readme) for usage instructions.
+            See [README](https://github.com/jodavan/HotMic#readme) for usage instructions.
           files: target/release/hotmic.exe
           draft: false
           prerelease: false
