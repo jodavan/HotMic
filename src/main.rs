@@ -58,9 +58,13 @@ fn show_fatal_error(message: &str) {
 
 fn main() -> Result<()> {
     // Before touching the log: a second launch must not rotate the running instance's log.
-    let _mutex = match ensure_single_instance()? {
-        Some(m) => m,
-        None => return Ok(()),
+    let _mutex = match ensure_single_instance() {
+        Ok(Some(m)) => m,
+        Ok(None) => return Ok(()),
+        Err(e) => {
+            show_fatal_error(&format!("HotMic could not check for another running copy: {e:#}"));
+            return Err(e);
+        }
     };
 
     let log_path = match init_logging() {
