@@ -5,7 +5,12 @@ pub use schema::*;
 use anyhow::{Context, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Serializes saves: Settings and the tray can save from different threads, and both
+/// write through the same temporary file.
+static SAVE_LOCK: Mutex<()> = Mutex::new(());
 
 /// Get the configuration directory path
 pub fn config_dir() -> Result<PathBuf> {
@@ -36,10 +41,9 @@ fn load_config_from(path: &Path) -> Result<LoadedConfig> {
         return Ok(LoadedConfig { config, replaced_file: None });
     }
 
-    let content = fs::read_to_string(path)
-        .with_context(|| format!("Failed to read config from {:?}", path))?;
+    let content = fs::read(path).with_context(|| format!("Failed to read config from {:?}", path))?;
 
-    match serde_json::from_str(&content) {
+    match serde_json::from_slice(&content) {
         Ok(config) => Ok(LoadedConfig { config, replaced_file: None }),
         Err(e) => {
             let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
@@ -65,6 +69,7 @@ fn save_config_to(path: &Path, config: &AppConfig) -> Result<()> {
     }
 
     let content = serde_json::to_string_pretty(config)?;
+    let _guard = SAVE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, content).with_context(|| format!("Failed to write config to {:?}", tmp))?;
     fs::rename(&tmp, path).with_context(|| format!("Failed to replace config {:?}", path))?;
@@ -110,6 +115,43 @@ mod tests {
         let saved: AppConfig = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(saved.hotkey, HotkeyConfig::default());
         assert_eq!(loaded.config.hotkey, HotkeyConfig::default());
+    }
+
+    #[test]
+    fn non_utf8_file_is_moved_aside_and_defaults_are_saved() {
+        let path = temp_config_path("binary");
+        fs::write(&path, [0xFFu8, 0xFE, 0x00, 0x7B]).unwrap();
+
+        let loaded = load_config_from(&path).unwrap();
+
+        let aside = loaded.replaced_file.expect("binary file moved aside");
+        assert_eq!(fs::read(&aside).unwrap(), vec![0xFFu8, 0xFE, 0x00, 0x7B]);
+        let saved: AppConfig = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved.hotkey, HotkeyConfig::default());
+        assert_eq!(loaded.config.hotkey, HotkeyConfig::default());
+    }
+
+    #[test]
+    fn concurrent_saves_all_succeed_and_leave_a_valid_file() {
+        let path = temp_config_path("concurrent");
+        let threads: Vec<_> = (0..8u32)
+            .map(|i| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    let mut config = AppConfig::default();
+                    config.hotkey.virtual_key = 0x70 + i;
+                    for _ in 0..25 {
+                        save_config_to(&path, &config).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+
+        let saved: AppConfig = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert!((0x70..0x78).contains(&saved.hotkey.virtual_key));
     }
 
     #[test]

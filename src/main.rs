@@ -24,7 +24,6 @@ fn ensure_single_instance() -> Result<Option<HANDLE>> {
         // Check if another instance is already running
         if GetLastError().0 == 183 {
             // ERROR_ALREADY_EXISTS
-            log::warn!("Another instance of HotMic is already running");
             return Ok(None);
         }
 
@@ -58,6 +57,12 @@ fn show_fatal_error(message: &str) {
 }
 
 fn main() -> Result<()> {
+    // Before touching the log: a second launch must not rotate the running instance's log.
+    let _mutex = match ensure_single_instance()? {
+        Some(m) => m,
+        None => return Ok(()),
+    };
+
     let log_path = match init_logging() {
         Ok(path) => Some(path),
         Err(e) => {
@@ -78,15 +83,6 @@ fn main() -> Result<()> {
 }
 
 fn run() -> Result<()> {
-    // Ensure single instance
-    let _mutex = match ensure_single_instance()? {
-        Some(m) => m,
-        None => {
-            log::error!("Another instance is already running. Exiting.");
-            return Ok(());
-        }
-    };
-
     // Create and run the application
     let mut app = app::App::new()?;
     app.run()?;
