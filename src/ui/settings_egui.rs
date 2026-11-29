@@ -5,9 +5,8 @@
 
 use crate::audio::list_capture_devices;
 use crate::config::AppConfig;
-use crate::keyboard;
+use crate::main_thread::{self, WM_APP_CONFIG_SAVED};
 use crate::notification;
-use crate::startup;
 use crate::tray;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,17 +35,17 @@ pub enum InitialTab {
     About,
 }
 
-/// Show the egui settings window
-pub fn show_settings(config: AppConfig) {
-    show_settings_tab(config, InitialTab::Settings);
+/// Show the egui settings window. Saved changes are sent on `saved` and the main thread is woken.
+pub fn show_settings(config: AppConfig, saved: mpsc::Sender<AppConfig>) {
+    show_settings_tab(config, saved, InitialTab::Settings);
 }
 
 /// Show the about tab directly
-pub fn show_about(config: AppConfig) {
-    show_settings_tab(config, InitialTab::About);
+pub fn show_about(config: AppConfig, saved: mpsc::Sender<AppConfig>) {
+    show_settings_tab(config, saved, InitialTab::About);
 }
 
-fn show_settings_tab(config: AppConfig, initial: InitialTab) {
+fn show_settings_tab(config: AppConfig, saved: mpsc::Sender<AppConfig>, initial: InitialTab) {
     // If window thread already exists, send command to show it
     if WINDOW_THREAD_SPAWNED.load(Ordering::SeqCst) {
         if let Ok(guard) = SHOW_CHANNEL.lock() {
@@ -108,7 +107,7 @@ fn show_settings_tab(config: AppConfig, initial: InitialTab) {
             options,
             Box::new(move |cc| {
                 cc.egui_ctx.set_visuals(egui::Visuals::dark());
-                Ok(Box::new(SettingsApp::new(config, initial, rx)))
+                Ok(Box::new(SettingsApp::new(config, initial, rx, saved)))
             }),
         );
 
@@ -141,8 +140,9 @@ struct SettingsApp {
     selected_device_idx: usize,
     system_sounds: Vec<(String, String)>,
     active_tab: Tab,
-    initial_start_with_windows: bool,
     capturing_hotkey: bool,
+    /// Where saved configurations go; the main thread owns and applies them
+    saved: mpsc::Sender<AppConfig>,
     /// Channel to receive show commands
     command_rx: mpsc::Receiver<ShowCommand>,
     /// Whether window should be visible
@@ -159,7 +159,12 @@ enum Tab {
 }
 
 impl SettingsApp {
-    fn new(config: AppConfig, initial: InitialTab, command_rx: mpsc::Receiver<ShowCommand>) -> Self {
+    fn new(
+        config: AppConfig,
+        initial: InitialTab,
+        command_rx: mpsc::Receiver<ShowCommand>,
+        saved: mpsc::Sender<AppConfig>,
+    ) -> Self {
         let devices = list_capture_devices().unwrap_or_default();
         let selected_device_idx = if let Some(ref id) = config.audio_device_id {
             devices.iter().position(|(_, dev_id)| dev_id == id).map(|i| i + 1).unwrap_or(0)
@@ -167,7 +172,6 @@ impl SettingsApp {
             0
         };
         let system_sounds = notification::list_system_sounds();
-        let initial_start_with_windows = config.start_with_windows;
         let active_tab = match initial {
             InitialTab::Settings => Tab::Hotkey,
             InitialTab::About => Tab::About,
@@ -179,8 +183,8 @@ impl SettingsApp {
             selected_device_idx,
             system_sounds,
             active_tab,
-            initial_start_with_windows,
             capturing_hotkey: false,
+            saved,
             command_rx,
             visible: true,
         }
@@ -196,7 +200,6 @@ impl SettingsApp {
             0
         };
         self.system_sounds = notification::list_system_sounds();
-        self.initial_start_with_windows = self.config.start_with_windows;
         self.active_tab = match tab {
             InitialTab::Settings => Tab::Hotkey,
             InitialTab::About => Tab::About,
@@ -214,22 +217,11 @@ impl SettingsApp {
             None
         };
 
-        // Update startup if changed
-        if self.config.start_with_windows != self.initial_start_with_windows {
-            if let Err(e) = startup::set_start_with_windows(self.config.start_with_windows) {
-                log::error!("Failed to update Windows startup entry: {:#}", e);
-            }
+        if self.saved.send(self.config.clone()).is_err() {
+            log::error!("Settings not applied: the main thread is no longer running");
+            return;
         }
-
-        if let Err(e) = crate::config::save_config(&self.config) {
-            log::error!("Failed to save config: {:#}", e);
-        }
-
-        // Apply hotkey
-        keyboard::set_ptt_key(
-            self.config.hotkey.virtual_key,
-            self.config.hotkey.is_mouse_button,
-        );
+        main_thread::post(WM_APP_CONFIG_SAVED);
     }
 }
 

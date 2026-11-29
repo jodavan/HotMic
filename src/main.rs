@@ -5,6 +5,7 @@ mod audio;
 mod config;
 mod detection;
 mod keyboard;
+mod main_thread;
 mod notification;
 mod startup;
 mod tray;

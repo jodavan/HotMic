@@ -1,3 +1,4 @@
+use crate::config::DetectionConfig;
 use std::time::{Duration, Instant};
 
 /// Detection state
@@ -32,22 +33,27 @@ pub struct DetectionEngine {
 }
 
 impl DetectionEngine {
-    pub fn new(
-        grace_period_ms: u64,
-        sustained_silence_ms: u64,
-        notification_cooldown_ms: u64,
-        silence_db_threshold: f32,
-    ) -> Self {
-        Self {
+    pub fn new(config: &DetectionConfig) -> Self {
+        let mut engine = Self {
             state: DetectionState::Idle,
             ptt_press_time: None,
             silence_start_time: None,
             last_notification_time: None,
-            grace_period: Duration::from_millis(grace_period_ms),
-            sustained_silence_threshold: Duration::from_millis(sustained_silence_ms),
-            notification_cooldown: Duration::from_millis(notification_cooldown_ms),
-            silence_db_threshold,
-        }
+            grace_period: Duration::ZERO,
+            sustained_silence_threshold: Duration::ZERO,
+            notification_cooldown: Duration::ZERO,
+            silence_db_threshold: 0.0,
+        };
+        engine.apply_config(config);
+        engine
+    }
+
+    /// Use new timing and threshold values from the next audio reading on.
+    pub fn apply_config(&mut self, config: &DetectionConfig) {
+        self.grace_period = Duration::from_millis(config.grace_period_ms);
+        self.sustained_silence_threshold = Duration::from_millis(config.sustained_silence_ms);
+        self.notification_cooldown = Duration::from_millis(config.notification_cooldown_ms);
+        self.silence_db_threshold = config.silence_threshold_db;
     }
 
     /// Get current state
@@ -168,9 +174,30 @@ mod tests {
     use super::*;
     use std::thread::sleep;
 
+    fn config(grace: u64, silence: u64, cooldown: u64, threshold: f32) -> DetectionConfig {
+        DetectionConfig {
+            silence_threshold_db: threshold,
+            grace_period_ms: grace,
+            sustained_silence_ms: silence,
+            notification_cooldown_ms: cooldown,
+        }
+    }
+
+    #[test]
+    fn applied_threshold_changes_what_counts_as_speech() {
+        let mut engine = DetectionEngine::new(&config(0, 1000, 1000, -50.0));
+        engine.apply_config(&config(0, 1000, 1000, -20.0));
+
+        engine.on_ptt_pressed();
+        engine.on_audio_level(-60.0); // grace period of 0 ms elapses
+        engine.on_audio_level(-30.0);
+
+        assert_eq!(engine.state(), DetectionState::Listening, "-30 dB is silence under a -20 dB threshold");
+    }
+
     #[test]
     fn test_basic_flow() {
-        let mut engine = DetectionEngine::new(50, 100, 1000, -50.0);
+        let mut engine = DetectionEngine::new(&config(50, 100, 1000, -50.0));
 
         assert_eq!(engine.state(), DetectionState::Idle);
 
@@ -188,7 +215,7 @@ mod tests {
 
     #[test]
     fn test_speaking_detection() {
-        let mut engine = DetectionEngine::new(10, 100, 1000, -50.0);
+        let mut engine = DetectionEngine::new(&config(10, 100, 1000, -50.0));
 
         engine.on_ptt_pressed();
         sleep(Duration::from_millis(15));

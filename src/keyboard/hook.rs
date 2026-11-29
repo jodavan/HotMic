@@ -1,18 +1,13 @@
+use crate::main_thread::{self, WM_APP_PTT_CHANGED, WM_APP_SYNC_HOOKS};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
-use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, HHOOK,
-    KBDLLHOOKSTRUCT, MSLLHOOKSTRUCT, WH_KEYBOARD_LL, WH_MOUSE_LL, WINDOWS_HOOK_ID, WM_APP,
+    CallNextHookEx, SetWindowsHookExW, UnhookWindowsHookEx, HHOOK,
+    KBDLLHOOKSTRUCT, MSLLHOOKSTRUCT, WH_KEYBOARD_LL, WH_MOUSE_LL, WINDOWS_HOOK_ID,
     WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
     WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP,
 };
-
-/// Posted to the main thread when the PTT key goes down or up.
-pub const WM_APP_PTT_CHANGED: u32 = WM_APP + 1;
-/// Posted to the main thread when the PTT key changes between keyboard and mouse.
-pub const WM_APP_SYNC_HOOKS: u32 = WM_APP + 2;
 
 // Global state for hooks (required because hook callbacks are extern "system")
 static KEYBOARD_HOOK: AtomicU64 = AtomicU64::new(0);
@@ -20,33 +15,21 @@ static MOUSE_HOOK: AtomicU64 = AtomicU64::new(0);
 static PTT_KEY: AtomicU32 = AtomicU32::new(0x14); // Default: Caps Lock
 static PTT_IS_MOUSE: AtomicBool = AtomicBool::new(false);
 static PTT_PRESSED: AtomicBool = AtomicBool::new(false);
-static MAIN_THREAD_ID: AtomicU32 = AtomicU32::new(0);
 
 /// Check if PTT key is currently pressed
 pub fn is_ptt_pressed() -> bool {
     PTT_PRESSED.load(Ordering::SeqCst)
 }
 
-/// Set the PTT key to monitor
+/// Set the PTT key to monitor. A key that was held under the old setting counts as released.
 pub fn set_ptt_key(virtual_key: u32, is_mouse: bool) {
-    PTT_KEY.store(virtual_key, Ordering::SeqCst);
-    if PTT_IS_MOUSE.swap(is_mouse, Ordering::SeqCst) != is_mouse {
-        post_to_main_thread(WM_APP_SYNC_HOOKS);
+    let old_key = PTT_KEY.swap(virtual_key, Ordering::SeqCst);
+    let was_mouse = PTT_IS_MOUSE.swap(is_mouse, Ordering::SeqCst);
+    if old_key != virtual_key || was_mouse != is_mouse {
+        set_ptt_pressed(false);
     }
-}
-
-/// Record the calling thread as the one that runs the message loop and owns the hooks.
-pub fn set_main_thread() {
-    MAIN_THREAD_ID.store(unsafe { GetCurrentThreadId() }, Ordering::SeqCst);
-}
-
-fn post_to_main_thread(msg: u32) {
-    let thread = MAIN_THREAD_ID.load(Ordering::SeqCst);
-    if thread == 0 {
-        return;
-    }
-    if let Err(e) = unsafe { PostThreadMessageW(thread, msg, WPARAM(0), LPARAM(0)) } {
-        log::error!("Failed to post message {:#x} to the main thread: {}", msg, e);
+    if was_mouse != is_mouse {
+        main_thread::post(WM_APP_SYNC_HOOKS);
     }
 }
 
@@ -54,7 +37,7 @@ fn post_to_main_thread(msg: u32) {
 /// to wake the message loop.
 fn set_ptt_pressed(pressed: bool) {
     if PTT_PRESSED.swap(pressed, Ordering::SeqCst) != pressed {
-        post_to_main_thread(WM_APP_PTT_CHANGED);
+        main_thread::post(WM_APP_PTT_CHANGED);
     }
 }
 
