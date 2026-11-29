@@ -11,6 +11,8 @@ pub enum IconState {
     Muted,
     /// Monitoring disabled (gray with X)
     Disabled,
+    /// Microphone could not be opened or failed (amber)
+    Warning,
 }
 
 /// Color in RGBA
@@ -213,6 +215,11 @@ pub fn create_icon(state: IconState) -> anyhow::Result<Icon> {
             None,
             true,
         ),
+        IconState::Warning => (
+            Color::rgba(230, 160, 40, 255),
+            Some(Color::rgba(255, 180, 0, 255)), // Amber glow
+            false,
+        ),
     };
 
     let pixels = create_mic_icon(base_color, glow_color, with_x);
@@ -227,6 +234,7 @@ pub fn tooltip_for_state(state: IconState) -> &'static str {
         IconState::Active => "HotMic - Audio OK",
         IconState::Muted => "HotMic - NO AUDIO!",
         IconState::Disabled => "HotMic - Disabled",
+        IconState::Warning => "HotMic - Microphone unavailable",
     }
 }
 

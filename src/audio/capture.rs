@@ -1,43 +1,89 @@
 use super::level::calculate_rms_db;
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
-use windows::core::PCWSTR;
+use windows::core::{GUID, PCWSTR};
+use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
 use windows::Win32::Media::Audio::{
     eCapture, eConsole, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator,
     MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED,
-    DEVICE_STATE_ACTIVE, WAVEFORMATEX,
+    DEVICE_STATE_ACTIVE, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
 };
-use windows::Win32::System::Com::STGM;
-use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED,
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED, STGM,
 };
 
-/// Audio capture state
+const WAVE_FORMAT_PCM: u16 = 1;
+const WAVE_FORMAT_IEEE_FLOAT: u16 = 3;
+const WAVE_FORMAT_EXTENSIBLE: u16 = 0xFFFE;
+const KSDATAFORMAT_SUBTYPE_PCM: GUID = GUID::from_u128(0x00000001_0000_0010_8000_00aa00389b71);
+const KSDATAFORMAT_SUBTYPE_IEEE_FLOAT: GUID = GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
+
+/// Sample layouts the level meter can read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SampleFormat {
+    F32,
+    I16,
+    I32,
+}
+
+impl SampleFormat {
+    /// Map a mix format to a readable layout. Anything else is an error, because reading it
+    /// as nothing would look like a muted microphone.
+    fn from_wave_format(tag: u16, bits: u16, sub_format: Option<GUID>) -> Result<Self> {
+        let is_float = match (tag, sub_format) {
+            (WAVE_FORMAT_IEEE_FLOAT, _) => true,
+            (WAVE_FORMAT_PCM, _) => false,
+            (WAVE_FORMAT_EXTENSIBLE, Some(sub)) if sub == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT => true,
+            (WAVE_FORMAT_EXTENSIBLE, Some(sub)) if sub == KSDATAFORMAT_SUBTYPE_PCM => false,
+            _ => bail!("Unsupported audio format (tag {tag:#06x}, sub-format {sub_format:?})"),
+        };
+        match (is_float, bits) {
+            (true, 32) => Ok(Self::F32),
+            (false, 16) => Ok(Self::I16),
+            (false, 32) => Ok(Self::I32),
+            _ => bail!("Unsupported audio format ({} {bits}-bit)", if is_float { "float" } else { "PCM" }),
+        }
+    }
+}
+
+thread_local! {
+    static COM_READY: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Initialize COM once per thread. A thread already in a single-threaded apartment
+/// (the settings window's) can use COM as it is.
+fn ensure_com() -> Result<()> {
+    if COM_READY.get() {
+        return Ok(());
+    }
+    let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    if hr.is_err() && hr != RPC_E_CHANGED_MODE {
+        return Err(windows::core::Error::from(hr)).context("Failed to initialize COM");
+    }
+    COM_READY.set(true);
+    Ok(())
+}
+
+/// Audio capture state. Used only on the thread that created it.
 pub struct AudioCapture {
     client: IAudioClient,
     capture_client: IAudioCaptureClient,
-    format: *const WAVEFORMATEX,
+    channels: usize,
+    sample_format: SampleFormat,
     is_capturing: AtomicBool,
 }
-
-// Safety: AudioCapture manages COM objects that are thread-safe
-unsafe impl Send for AudioCapture {}
-unsafe impl Sync for AudioCapture {}
 
 impl AudioCapture {
     /// Create audio capture for a specific device (None = default)
     pub fn new(device_id: Option<&str>) -> Result<Self> {
+        ensure_com()?;
         unsafe {
-            // Initialize COM
-            CoInitializeEx(None, COINIT_MULTITHREADED).ok();
-
-            // Get device enumerator
             let enumerator: IMMDeviceEnumerator =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
                     .context("Failed to create device enumerator")?;
 
-            // Get device
             let device = if let Some(id) = device_id {
                 let wide_id: Vec<u16> = id.encode_utf16().chain(std::iter::once(0)).collect();
                 enumerator
@@ -49,28 +95,15 @@ impl AudioCapture {
                     .context("Failed to get default audio device")?
             };
 
-            // Activate audio client
             let client: IAudioClient = device
                 .Activate(CLSCTX_ALL, None)
                 .context("Failed to activate audio client")?;
 
-            // Get mix format
             let format = client.GetMixFormat().context("Failed to get mix format")?;
+            let opened = Self::open(&client, format);
+            CoTaskMemFree(Some(format as *const _));
+            let (channels, sample_format) = opened?;
 
-            // Initialize in shared mode
-            // Use 100ms buffer (100 * 10000 = 1,000,000 100-ns units)
-            client
-                .Initialize(
-                    AUDCLNT_SHAREMODE_SHARED,
-                    0, // No special flags for capture
-                    1_000_000,
-                    0,
-                    format,
-                    None,
-                )
-                .context("Failed to initialize audio client")?;
-
-            // Get capture client
             let capture_client: IAudioCaptureClient = client
                 .GetService()
                 .context("Failed to get capture client")?;
@@ -78,10 +111,25 @@ impl AudioCapture {
             Ok(Self {
                 client,
                 capture_client,
-                format,
+                channels,
+                sample_format,
                 is_capturing: AtomicBool::new(false),
             })
         }
+    }
+
+    /// Check the mix format and initialize the client in shared mode with it.
+    unsafe fn open(client: &IAudioClient, format: *const WAVEFORMATEX) -> Result<(usize, SampleFormat)> {
+        let wave = &*format;
+        let sub_format = (wave.wFormatTag == WAVE_FORMAT_EXTENSIBLE && wave.cbSize >= 22)
+            .then(|| std::ptr::addr_of!((*(format as *const WAVEFORMATEXTENSIBLE)).SubFormat).read_unaligned());
+        let sample_format = SampleFormat::from_wave_format(wave.wFormatTag, wave.wBitsPerSample, sub_format)?;
+
+        // Use 100ms buffer (100 * 10000 = 1,000,000 100-ns units)
+        client
+            .Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 1_000_000, 0, format, None)
+            .context("Failed to initialize audio client")?;
+        Ok((wave.nChannels as usize, sample_format))
     }
 
     /// Start capturing audio
@@ -112,25 +160,20 @@ impl AudioCapture {
         Ok(())
     }
 
-    /// Read and process available audio data, returns current level in dB
-    pub fn read_level(&self) -> Result<f32> {
+    /// Read the audio captured since the last call and return its level in dB, or `None`
+    /// when no new audio has arrived. A device error is returned as an error, never as silence.
+    pub fn read_level(&self) -> Result<Option<f32>> {
         if !self.is_capturing.load(Ordering::SeqCst) {
-            return Ok(f32::NEG_INFINITY);
+            return Ok(None);
         }
 
+        let mut samples: Vec<f32> = Vec::new();
         unsafe {
-            let format = &*self.format;
-            let channels = format.nChannels as usize;
-
-            let mut total_samples: Vec<f32> = Vec::new();
-
-            // Read all available packets
             loop {
-                let packet_length = match self.capture_client.GetNextPacketSize() {
-                    Ok(len) => len,
-                    Err(_) => break,
-                };
-
+                let packet_length = self
+                    .capture_client
+                    .GetNextPacketSize()
+                    .context("Failed to read capture packet size")?;
                 if packet_length == 0 {
                     break;
                 }
@@ -138,54 +181,42 @@ impl AudioCapture {
                 let mut data_ptr: *mut u8 = std::ptr::null_mut();
                 let mut frames_available = 0u32;
                 let mut flags = 0u32;
+                self.capture_client
+                    .GetBuffer(&mut data_ptr, &mut frames_available, &mut flags, None, None)
+                    .context("Failed to get capture buffer")?;
 
-                if self
-                    .capture_client
-                    .GetBuffer(
-                        &mut data_ptr,
-                        &mut frames_available,
-                        &mut flags,
-                        None,
-                        None,
-                    )
-                    .is_err()
-                {
-                    break;
-                }
-
-                // Check if buffer is silent
+                let sample_count = frames_available as usize * self.channels;
                 if (flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0 {
-                    let _ = self.capture_client.ReleaseBuffer(frames_available);
-                    continue;
-                }
-
-                // Convert samples to f32
-                let sample_count = frames_available as usize * channels;
-
-                // Handle different sample formats
-                if format.wBitsPerSample == 32 {
-                    // 32-bit float
-                    let samples = std::slice::from_raw_parts(data_ptr as *const f32, sample_count);
-                    total_samples.extend_from_slice(samples);
-                } else if format.wBitsPerSample == 16 {
-                    // 16-bit PCM
-                    let samples = std::slice::from_raw_parts(data_ptr as *const i16, sample_count);
-                    for s in samples {
-                        total_samples.push(*s as f32 / 32768.0);
+                    // The device reports this packet as silence; it counts as silence.
+                    samples.resize(samples.len() + sample_count, 0.0);
+                } else {
+                    match self.sample_format {
+                        SampleFormat::F32 => {
+                            samples.extend_from_slice(std::slice::from_raw_parts(data_ptr as *const f32, sample_count));
+                        }
+                        SampleFormat::I16 => samples.extend(
+                            std::slice::from_raw_parts(data_ptr as *const i16, sample_count)
+                                .iter()
+                                .map(|s| *s as f32 / 32768.0),
+                        ),
+                        SampleFormat::I32 => samples.extend(
+                            std::slice::from_raw_parts(data_ptr as *const i32, sample_count)
+                                .iter()
+                                .map(|s| *s as f32 / 2_147_483_648.0),
+                        ),
                     }
                 }
 
-                let _ = self.capture_client.ReleaseBuffer(frames_available);
+                self.capture_client
+                    .ReleaseBuffer(frames_available)
+                    .context("Failed to release capture buffer")?;
             }
-
-            let level_db = if total_samples.is_empty() {
-                f32::NEG_INFINITY
-            } else {
-                calculate_rms_db(&total_samples)
-            };
-
-            Ok(level_db)
         }
+
+        if samples.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(calculate_rms_db(&samples)))
     }
 }
 
@@ -198,9 +229,8 @@ impl Drop for AudioCapture {
 /// List available audio capture devices
 /// Returns Vec of (friendly_name, device_id)
 pub fn list_capture_devices() -> Result<Vec<(String, String)>> {
+    ensure_com()?;
     unsafe {
-        CoInitializeEx(None, COINIT_MULTITHREADED).ok();
-
         let enumerator: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
 
@@ -211,11 +241,15 @@ pub fn list_capture_devices() -> Result<Vec<(String, String)>> {
 
         for i in 0..count {
             if let Ok(device) = collection.Item(i) {
-                // Get device ID
-                let id = device.GetId()
-                    .ok()
-                    .and_then(|pwstr| pwstr.to_string().ok())
-                    .unwrap_or_default();
+                // GetId allocates the string with CoTaskMemAlloc
+                let id = match device.GetId() {
+                    Ok(pwstr) => {
+                        let id = pwstr.to_string().unwrap_or_default();
+                        CoTaskMemFree(Some(pwstr.0 as *const _));
+                        id
+                    }
+                    Err(_) => String::new(),
+                };
 
                 // Get friendly name from property store
                 // STGM_READ = 0
@@ -223,7 +257,6 @@ pub fn list_capture_devices() -> Result<Vec<(String, String)>> {
                     .ok()
                     .and_then(|props| props.GetValue(&PKEY_Device_FriendlyName).ok())
                     .and_then(|val| {
-                        // Use the PROPVARIANT's to_string if available, otherwise try raw access
                         // In windows 0.58, PROPVARIANT for strings uses pwszVal
                         use windows::core::PWSTR;
                         let vt = val.as_raw().Anonymous.Anonymous.vt;
@@ -245,5 +278,33 @@ pub fn list_capture_devices() -> Result<Vec<(String, String)>> {
         }
 
         Ok(devices)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn readable_formats() {
+        assert_eq!(SampleFormat::from_wave_format(WAVE_FORMAT_IEEE_FLOAT, 32, None).unwrap(), SampleFormat::F32);
+        assert_eq!(SampleFormat::from_wave_format(WAVE_FORMAT_PCM, 16, None).unwrap(), SampleFormat::I16);
+        assert_eq!(
+            SampleFormat::from_wave_format(WAVE_FORMAT_EXTENSIBLE, 32, Some(KSDATAFORMAT_SUBTYPE_IEEE_FLOAT)).unwrap(),
+            SampleFormat::F32
+        );
+        assert_eq!(
+            SampleFormat::from_wave_format(WAVE_FORMAT_EXTENSIBLE, 32, Some(KSDATAFORMAT_SUBTYPE_PCM)).unwrap(),
+            SampleFormat::I32
+        );
+    }
+
+    #[test]
+    fn unsupported_formats_are_errors() {
+        assert!(SampleFormat::from_wave_format(WAVE_FORMAT_PCM, 24, None).is_err());
+        assert!(SampleFormat::from_wave_format(WAVE_FORMAT_PCM, 8, None).is_err());
+        assert!(SampleFormat::from_wave_format(WAVE_FORMAT_IEEE_FLOAT, 64, None).is_err());
+        assert!(SampleFormat::from_wave_format(WAVE_FORMAT_EXTENSIBLE, 32, None).is_err());
+        assert!(SampleFormat::from_wave_format(0x0055, 16, None).is_err());
     }
 }
