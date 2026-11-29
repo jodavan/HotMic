@@ -1,6 +1,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, HHOOK,
     KBDLLHOOKSTRUCT, MSLLHOOKSTRUCT, WH_KEYBOARD_LL, WH_MOUSE_LL, WINDOWS_HOOK_ID, WM_APP,
@@ -115,11 +116,33 @@ pub fn sync_hooks(monitoring_enabled: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Whether the configured PTT key is down right now. Used when a hook is installed, since a
+/// key already held then sends no down event.
+fn configured_key_is_down() -> bool {
+    let code = PTT_KEY.load(Ordering::SeqCst);
+    let vk = if PTT_IS_MOUSE.load(Ordering::SeqCst) {
+        // Hook button numbers: 1 Left, 2 Right, 3 Middle, 4 X1, 5 X2
+        match code {
+            1 => 0x01,
+            2 => 0x02,
+            3 => 0x04,
+            4 => 0x05,
+            5 => 0x06,
+            _ => return false,
+        }
+    } else {
+        code
+    };
+    let state = unsafe { GetAsyncKeyState(vk as i32) };
+    state < 0
+}
+
 fn set_hook(slot: &AtomicU64, wanted: bool, kind: WINDOWS_HOOK_ID, proc: HookProc, name: &str) -> anyhow::Result<()> {
     let current = slot.load(Ordering::SeqCst);
     if wanted && current == 0 {
         let hook = unsafe { SetWindowsHookExW(kind, Some(proc), None, 0)? };
         slot.store(hook.0 as u64, Ordering::SeqCst);
+        set_ptt_pressed(configured_key_is_down());
         log::info!("Installed {} hook", name);
     } else if !wanted && current != 0 {
         slot.store(0, Ordering::SeqCst);

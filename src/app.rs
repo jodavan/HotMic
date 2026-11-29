@@ -273,9 +273,7 @@ impl App {
                 // Update config
                 if let Ok(mut config) = self.config.lock() {
                     config.monitoring_enabled = enabled;
-                    if let Err(e) = config::save_config(&config) {
-                        log::error!("Failed to save config: {:#}", e);
-                    }
+                    config::save_config_in_background(config.clone());
                 }
 
                 log::info!("Monitoring {}", if enabled { "enabled" } else { "disabled" });

@@ -5,6 +5,8 @@ pub use schema::*;
 use anyhow::{Context, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Get the configuration directory path
@@ -57,6 +59,26 @@ fn load_config_from(path: &Path) -> Result<LoadedConfig> {
 /// Save configuration to disk
 pub fn save_config(config: &AppConfig) -> Result<()> {
     save_config_to(&config_file_path()?, config)
+}
+
+/// Save on a background thread, in the order calls are made. For callers on the thread that
+/// owns the low-level hooks, which must not wait on the disk.
+pub fn save_config_in_background(config: AppConfig) {
+    static SAVER: OnceLock<mpsc::Sender<AppConfig>> = OnceLock::new();
+    let saver = SAVER.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<AppConfig>();
+        std::thread::spawn(move || {
+            for config in rx {
+                if let Err(e) = save_config(&config) {
+                    log::error!("Failed to save config: {:#}", e);
+                }
+            }
+        });
+        tx
+    });
+    if saver.send(config).is_err() {
+        log::error!("Failed to save config: the save thread has stopped");
+    }
 }
 
 fn save_config_to(path: &Path, config: &AppConfig) -> Result<()> {
