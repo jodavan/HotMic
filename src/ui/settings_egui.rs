@@ -216,11 +216,14 @@ impl SettingsApp {
 
         // Update startup if changed
         if self.config.start_with_windows != self.initial_start_with_windows {
-            let _ = startup::set_start_with_windows(self.config.start_with_windows);
+            if let Err(e) = startup::set_start_with_windows(self.config.start_with_windows) {
+                log::error!("Failed to update Windows startup entry: {:#}", e);
+            }
         }
 
-        // Save config
-        let _ = crate::config::save_config(&self.config);
+        if let Err(e) = crate::config::save_config(&self.config) {
+            log::error!("Failed to save config: {:#}", e);
+        }
 
         // Apply hotkey
         keyboard::set_ptt_key(

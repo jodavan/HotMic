@@ -8,6 +8,7 @@ use crate::ui;
 
 use anyhow::Result;
 use muda::MenuEvent;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tray_icon::{TrayIcon, TrayIconBuilder};
@@ -24,13 +25,13 @@ pub struct App {
     running: Arc<AtomicBool>,
     monitoring_enabled: Arc<AtomicBool>,
     last_ptt_state: bool,
+    replaced_config_file: Option<PathBuf>,
 }
 
 impl App {
     /// Create a new application instance
     pub fn new() -> Result<Self> {
-        // Load or create configuration
-        let config = config::load_config()?;
+        let config::LoadedConfig { config, replaced_file } = config::load_config()?;
 
         // Set up keyboard hook with configured PTT key
         keyboard::set_ptt_key(config.hotkey.virtual_key, config.hotkey.is_mouse_button);
@@ -53,6 +54,7 @@ impl App {
             running: Arc::new(AtomicBool::new(true)),
             monitoring_enabled: Arc::new(AtomicBool::new(monitoring_enabled)),
             last_ptt_state: false,
+            replaced_config_file: replaced_file,
         })
     }
 
@@ -68,6 +70,13 @@ impl App {
 
         // Create tray icon
         self.init_tray()?;
+
+        if let Some(aside) = &self.replaced_config_file {
+            let message = format!("Your settings file could not be read and was reset. The old file was saved as {}.", aside.display());
+            if let Err(e) = notification::show_toast("HotMic: settings reset", &message) {
+                log::error!("Failed to show settings-reset notification: {}", e);
+            }
+        }
 
         // Run message loop
         self.message_loop()?;
@@ -211,7 +220,7 @@ impl App {
 
                         // Reload config from file to get latest notification settings
                         let (sound_config, popup_config) = {
-                            if let Ok(fresh_config) = config::load_config() {
+                            if let Ok(config::LoadedConfig { config: fresh_config, .. }) = config::load_config() {
                                 let mut config = self.config.lock().unwrap();
                                 config.sound = fresh_config.sound.clone();
                                 config.popup = fresh_config.popup.clone();
@@ -260,7 +269,9 @@ impl App {
                 // Update config
                 if let Ok(mut config) = self.config.lock() {
                     config.monitoring_enabled = enabled;
-                    let _ = config::save_config(&config);
+                    if let Err(e) = config::save_config(&config) {
+                        log::error!("Failed to save config: {:#}", e);
+                    }
                 }
 
                 // Update icon

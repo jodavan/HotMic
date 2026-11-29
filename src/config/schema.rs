@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 /// Virtual key code for PTT hotkey
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct HotkeyConfig {
     /// Windows virtual key code (e.g., 0x14 for Caps Lock)
     pub virtual_key: u32,
@@ -25,6 +26,7 @@ impl Default for HotkeyConfig {
 
 /// Detection timing configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DetectionConfig {
     /// Silence threshold in dB (default: -50.0)
     pub silence_threshold_db: f32,
@@ -49,6 +51,7 @@ impl Default for DetectionConfig {
 
 /// Sound notification configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SoundConfig {
     /// Enable sound notifications
     pub enabled: bool,
@@ -74,6 +77,7 @@ impl Default for SoundConfig {
 
 /// Popup overlay notification configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PopupConfig {
     /// Enable popup overlay notifications
     pub enabled: bool,
@@ -92,6 +96,7 @@ impl Default for PopupConfig {
 
 /// Application configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AppConfig {
     /// Config file version for migrations
     pub version: u32,
