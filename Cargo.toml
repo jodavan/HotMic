@@ -17,17 +17,12 @@ windows = { version = "0.58", features = [
     "Win32_System_Registry",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Input_KeyboardAndMouse",
-    "Win32_UI_Shell",
     "Win32_UI_Shell_PropertiesSystem",
-    "Win32_UI_Controls",
     "Win32_Media_Audio",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_Devices_FunctionDiscovery",
     "Win32_Graphics_Gdi",
-    "Win32_Graphics_Dwm",
-    "Win32_System_Diagnostics_Debug",
-    "Foundation_Collections",
     "UI_Notifications",
     "Data_Xml_Dom",
 ]}
@@ -42,7 +37,6 @@ serde_json = "1"
 
 # Error handling
 anyhow = "1"
-thiserror = "1"
 
 # Logging
 log = "0.4"
@@ -50,9 +44,6 @@ env_logger = "0.11"
 
 # Directories for config path
 dirs = "5"
-
-# Image handling for tray icons
-image = { version = "0.25", default-features = false, features = ["ico"] }
 
 # File dialogs for WAV file selection
 rfd = "0.14"

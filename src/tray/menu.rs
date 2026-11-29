@@ -19,7 +19,7 @@ pub enum MenuAction {
 }
 
 /// Create the tray context menu (simplified)
-pub fn create_menu(monitoring_enabled: bool, _start_with_windows: bool) -> anyhow::Result<Menu> {
+pub fn create_menu(monitoring_enabled: bool) -> anyhow::Result<Menu> {
     let menu = Menu::new();
 
     // Monitoring toggle

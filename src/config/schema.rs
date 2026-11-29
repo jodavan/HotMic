@@ -47,27 +47,6 @@ impl Default for DetectionConfig {
     }
 }
 
-/// Notification method preference
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum NotificationMethod {
-    #[default]
-    Toast,
-    Balloon,
-    IconFlash,
-}
-
-/// System sound type for notifications
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum SystemSound {
-    #[default]
-    Exclamation,
-    Asterisk,
-    Hand,
-    Question,
-}
-
 /// Sound notification configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SoundConfig {
@@ -75,9 +54,6 @@ pub struct SoundConfig {
     pub enabled: bool,
     /// Use custom WAV file instead of system sound
     pub use_custom_file: bool,
-    /// System sound to use when use_custom_file is false (deprecated, use system_sound_path)
-    #[serde(default)]
-    pub system_sound: SystemSound,
     /// Path to selected Windows system sound
     #[serde(default)]
     pub system_sound_path: Option<String>,
@@ -90,7 +66,6 @@ impl Default for SoundConfig {
         Self {
             enabled: false,
             use_custom_file: false,
-            system_sound: SystemSound::default(),
             system_sound_path: Some(r"C:\Windows\Media\Windows Notify Calendar.wav".to_string()),
             custom_file_path: None,
         }
@@ -126,8 +101,6 @@ pub struct AppConfig {
     pub audio_device_id: Option<String>,
     /// Detection parameters
     pub detection: DetectionConfig,
-    /// Notification method
-    pub notification_method: NotificationMethod,
     /// Sound notification settings
     #[serde(default)]
     pub sound: SoundConfig,
@@ -147,11 +120,46 @@ impl Default for AppConfig {
             hotkey: HotkeyConfig::default(),
             audio_device_id: None,
             detection: DetectionConfig::default(),
-            notification_method: NotificationMethod::default(),
             sound: SoundConfig::default(),
             popup: PopupConfig::default(),
             monitoring_enabled: true,
             start_with_windows: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loads_config_written_by_v0_1_0() {
+        let json = r#"{
+            "version": 1,
+            "hotkey": { "virtual_key": 20, "display_name": "Caps Lock", "is_mouse_button": false },
+            "audio_device_id": null,
+            "detection": {
+                "silence_threshold_db": -50.0,
+                "grace_period_ms": 300,
+                "sustained_silence_ms": 500,
+                "notification_cooldown_ms": 5000
+            },
+            "notification_method": "toast",
+            "sound": {
+                "enabled": true,
+                "use_custom_file": false,
+                "system_sound": "exclamation",
+                "system_sound_path": "C:\\Windows\\Media\\chimes.wav",
+                "custom_file_path": null
+            },
+            "popup": { "enabled": false, "display_duration_ms": 3000 },
+            "monitoring_enabled": true,
+            "start_with_windows": false
+        }"#;
+
+        let config: AppConfig = serde_json::from_str(json).expect("v0.1.0 config loads");
+        assert!(config.sound.enabled);
+        assert_eq!(config.sound.system_sound_path.as_deref(), Some(r"C:\Windows\Media\chimes.wav"));
+        assert!(!config.popup.enabled);
     }
 }
