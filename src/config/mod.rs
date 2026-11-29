@@ -4,7 +4,8 @@ pub use schema::*;
 
 use anyhow::{Context, Result};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Get the configuration directory path
 pub fn config_dir() -> Result<PathBuf> {
@@ -17,34 +18,111 @@ pub fn config_file_path() -> Result<PathBuf> {
     Ok(config_dir()?.join("config.json"))
 }
 
-/// Load configuration from disk, or create default if not exists
-pub fn load_config() -> Result<AppConfig> {
-    let path = config_file_path()?;
+/// A loaded configuration, and where an unreadable file was moved if it had to be replaced.
+pub struct LoadedConfig {
+    pub config: AppConfig,
+    pub replaced_file: Option<PathBuf>,
+}
 
+/// Load configuration from disk, or create default if not exists
+pub fn load_config() -> Result<LoadedConfig> {
+    load_config_from(&config_file_path()?)
+}
+
+fn load_config_from(path: &Path) -> Result<LoadedConfig> {
     if !path.exists() {
         let config = AppConfig::default();
-        save_config(&config)?;
-        return Ok(config);
+        save_config_to(path, &config)?;
+        return Ok(LoadedConfig { config, replaced_file: None });
     }
 
-    let content = fs::read_to_string(&path)
+    let content = fs::read_to_string(path)
         .with_context(|| format!("Failed to read config from {:?}", path))?;
 
-    let config: AppConfig =
-        serde_json::from_str(&content).with_context(|| "Failed to parse config JSON")?;
-
-    Ok(config)
+    match serde_json::from_str(&content) {
+        Ok(config) => Ok(LoadedConfig { config, replaced_file: None }),
+        Err(e) => {
+            let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            let aside = path.with_extension(format!("json.invalid-{stamp}"));
+            log::error!("Config {:?} is not valid ({}); moving it to {:?} and using defaults", path, e, aside);
+            fs::rename(path, &aside)
+                .with_context(|| format!("Failed to move invalid config {:?} to {:?}", path, aside))?;
+            let config = AppConfig::default();
+            save_config_to(path, &config)?;
+            Ok(LoadedConfig { config, replaced_file: Some(aside) })
+        }
+    }
 }
 
 /// Save configuration to disk
 pub fn save_config(config: &AppConfig) -> Result<()> {
-    let dir = config_dir()?;
-    fs::create_dir_all(&dir).with_context(|| format!("Failed to create config dir {:?}", dir))?;
+    save_config_to(&config_file_path()?, config)
+}
 
-    let path = config_file_path()?;
+fn save_config_to(path: &Path, config: &AppConfig) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).with_context(|| format!("Failed to create config dir {:?}", dir))?;
+    }
+
     let content = serde_json::to_string_pretty(config)?;
-
-    fs::write(&path, content).with_context(|| format!("Failed to write config to {:?}", path))?;
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, content).with_context(|| format!("Failed to write config to {:?}", tmp))?;
+    fs::rename(&tmp, path).with_context(|| format!("Failed to replace config {:?}", path))?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_config_path(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("hotmic-test-{}-{}", name, std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir.join("config.json")
+    }
+
+    #[test]
+    fn partial_file_fills_missing_fields_with_defaults() {
+        let path = temp_config_path("partial");
+        fs::write(&path, r#"{ "hotkey": { "virtual_key": 19 }, "detection": { "silence_threshold_db": -40.0 } }"#).unwrap();
+
+        let loaded = load_config_from(&path).unwrap();
+
+        assert!(loaded.replaced_file.is_none());
+        assert_eq!(loaded.config.hotkey.virtual_key, 19);
+        assert_eq!(loaded.config.detection.silence_threshold_db, -40.0);
+        assert_eq!(loaded.config.detection.grace_period_ms, DetectionConfig::default().grace_period_ms);
+        assert!(loaded.config.monitoring_enabled);
+        assert!(loaded.config.popup.enabled);
+    }
+
+    #[test]
+    fn unparseable_file_is_moved_aside_and_defaults_are_saved() {
+        let path = temp_config_path("broken");
+        fs::write(&path, "{ not json").unwrap();
+
+        let loaded = load_config_from(&path).unwrap();
+
+        let aside = loaded.replaced_file.expect("broken file moved aside");
+        assert_eq!(fs::read_to_string(&aside).unwrap(), "{ not json");
+        let saved: AppConfig = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved.hotkey, HotkeyConfig::default());
+        assert_eq!(loaded.config.hotkey, HotkeyConfig::default());
+    }
+
+    #[test]
+    fn save_replaces_existing_file_and_leaves_no_temp_file() {
+        let path = temp_config_path("save");
+        fs::write(&path, "old").unwrap();
+
+        let mut config = AppConfig::default();
+        config.hotkey.virtual_key = 0x91;
+        save_config_to(&path, &config).unwrap();
+
+        let saved: AppConfig = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved.hotkey.virtual_key, 0x91);
+        assert!(!path.with_extension("json.tmp").exists());
+    }
 }
