@@ -30,10 +30,12 @@ jobs:
 
       - name: Check tag matches Cargo.toml version
         shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
           crate_version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[0].version')
-          if [ "v$crate_version" != "${{ steps.version.outputs.VERSION }}" ]; then
-            echo "Tag ${{ steps.version.outputs.VERSION }} does not match Cargo.toml version $crate_version" >&2
+          if [ "v$crate_version" != "$TAG" ]; then
+            echo "Tag $TAG does not match Cargo.toml version $crate_version" >&2
             exit 1
           fi
 
