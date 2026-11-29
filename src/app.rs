@@ -24,7 +24,6 @@ pub struct App {
     running: Arc<AtomicBool>,
     monitoring_enabled: Arc<AtomicBool>,
     last_ptt_state: bool,
-    audio_level: Arc<Mutex<f32>>,
 }
 
 impl App {
@@ -54,7 +53,6 @@ impl App {
             running: Arc::new(AtomicBool::new(true)),
             monitoring_enabled: Arc::new(AtomicBool::new(monitoring_enabled)),
             last_ptt_state: false,
-            audio_level: Arc::new(Mutex::new(-60.0)),
         })
     }
 
@@ -104,12 +102,9 @@ impl App {
 
     /// Initialize tray icon
     fn init_tray(&mut self) -> Result<()> {
-        let (monitoring, start_with_win) = {
-            let config = self.config.lock().unwrap();
-            (config.monitoring_enabled, config.start_with_windows)
-        };
+        let monitoring = self.config.lock().unwrap().monitoring_enabled;
 
-        let menu = tray::create_menu(monitoring, start_with_win)?;
+        let menu = tray::create_menu(monitoring)?;
         let icon = tray::create_icon(IconState::Idle)?;
 
         let tray = TrayIconBuilder::new()
@@ -199,11 +194,6 @@ impl App {
         if ptt_pressed {
             if let Some(audio) = &self.audio {
                 if let Ok(level_db) = audio.read_level() {
-                    // Store level for settings window VU meter
-                    if let Ok(mut level) = self.audio_level.lock() {
-                        *level = level_db;
-                    }
-
                     let should_notify = self.detection.on_audio_level(level_db);
 
                     // Update icon based on state
@@ -286,12 +276,12 @@ impl App {
             MenuAction::Settings => {
                 log::info!("Settings requested");
                 let config = self.config.lock().unwrap().clone();
-                ui::show_settings(config, self.audio_level.clone());
+                ui::show_settings(config);
             }
             MenuAction::About => {
                 log::info!("About requested");
                 let config = self.config.lock().unwrap().clone();
-                ui::show_about(config, self.audio_level.clone());
+                ui::show_about(config);
             }
             MenuAction::Exit => {
                 log::info!("Exit requested");

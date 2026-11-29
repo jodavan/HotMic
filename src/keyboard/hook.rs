@@ -28,14 +28,6 @@ pub fn set_ptt_key(virtual_key: u32, is_mouse: bool) {
     PTT_IS_MOUSE.store(is_mouse, Ordering::SeqCst);
 }
 
-/// Get the current PTT key
-pub fn get_ptt_key() -> (u32, bool) {
-    (
-        PTT_KEY.load(Ordering::SeqCst),
-        PTT_IS_MOUSE.load(Ordering::SeqCst),
-    )
-}
-
 /// Low-level keyboard hook procedure
 unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 && !PTT_IS_MOUSE.load(Ordering::SeqCst) {
@@ -123,67 +115,4 @@ pub fn uninstall_hooks() {
         }
     }
     log::info!("Hooks uninstalled");
-}
-
-/// Get human-readable name for a virtual key code
-pub fn key_name(vk: u32, is_mouse: bool) -> String {
-    if is_mouse {
-        return match vk {
-            1 => "Left Mouse".to_string(),
-            2 => "Right Mouse".to_string(),
-            3 => "Middle Mouse".to_string(),
-            4 => "Mouse 4 (Back)".to_string(),
-            5 => "Mouse 5 (Forward)".to_string(),
-            _ => format!("Mouse {}", vk),
-        };
-    }
-
-    match vk {
-        0x08 => "Backspace".to_string(),
-        0x09 => "Tab".to_string(),
-        0x0D => "Enter".to_string(),
-        0x10 => "Shift".to_string(),
-        0x11 => "Ctrl".to_string(),
-        0x12 => "Alt".to_string(),
-        0x13 => "Pause".to_string(),
-        0x14 => "Caps Lock".to_string(),
-        0x1B => "Escape".to_string(),
-        0x20 => "Space".to_string(),
-        0x21 => "Page Up".to_string(),
-        0x22 => "Page Down".to_string(),
-        0x23 => "End".to_string(),
-        0x24 => "Home".to_string(),
-        0x25 => "Left Arrow".to_string(),
-        0x26 => "Up Arrow".to_string(),
-        0x27 => "Right Arrow".to_string(),
-        0x28 => "Down Arrow".to_string(),
-        0x2D => "Insert".to_string(),
-        0x2E => "Delete".to_string(),
-        0x30..=0x39 => format!("{}", vk - 0x30),
-        0x41..=0x5A => {
-            let c = (vk - 0x41 + 65) as u8 as char; // 65 = 'A'
-            format!("{}", c)
-        }
-        0x60..=0x69 => format!("Numpad {}", vk - 0x60),
-        0x6A => "Numpad *".to_string(),
-        0x6B => "Numpad +".to_string(),
-        0x6D => "Numpad -".to_string(),
-        0x6E => "Numpad .".to_string(),
-        0x6F => "Numpad /".to_string(),
-        0x70..=0x87 => format!("F{}", vk - 0x70 + 1),
-        0x90 => "Num Lock".to_string(),
-        0x91 => "Scroll Lock".to_string(),
-        0xA0 => "Left Shift".to_string(),
-        0xA1 => "Right Shift".to_string(),
-        0xA2 => "Left Ctrl".to_string(),
-        0xA3 => "Right Ctrl".to_string(),
-        0xA4 => "Left Alt".to_string(),
-        0xA5 => "Right Alt".to_string(),
-        0xC0 => "` ~".to_string(),
-        0xDB => "[ {".to_string(),
-        0xDC => "\\ |".to_string(),
-        0xDD => "] }".to_string(),
-        0xDE => "' \"".to_string(),
-        _ => format!("Key 0x{:02X}", vk),
-    }
 }

@@ -1,7 +1,6 @@
 use super::level::calculate_rms_db;
 use anyhow::{Context, Result};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use windows::core::PCWSTR;
 use windows::Win32::Media::Audio::{
     eCapture, eConsole, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator,
@@ -20,7 +19,6 @@ pub struct AudioCapture {
     capture_client: IAudioCaptureClient,
     format: *const WAVEFORMATEX,
     is_capturing: AtomicBool,
-    current_level_db: Arc<Mutex<f32>>,
 }
 
 // Safety: AudioCapture manages COM objects that are thread-safe
@@ -28,11 +26,6 @@ unsafe impl Send for AudioCapture {}
 unsafe impl Sync for AudioCapture {}
 
 impl AudioCapture {
-    /// Create audio capture for the default recording device
-    pub fn new_default() -> Result<Self> {
-        Self::new(None)
-    }
-
     /// Create audio capture for a specific device (None = default)
     pub fn new(device_id: Option<&str>) -> Result<Self> {
         unsafe {
@@ -87,7 +80,6 @@ impl AudioCapture {
                 capture_client,
                 format,
                 is_capturing: AtomicBool::new(false),
-                current_level_db: Arc::new(Mutex::new(f32::NEG_INFINITY)),
             })
         }
     }
@@ -192,19 +184,8 @@ impl AudioCapture {
                 calculate_rms_db(&total_samples)
             };
 
-            *self.current_level_db.lock().unwrap() = level_db;
             Ok(level_db)
         }
-    }
-
-    /// Get the last read level without reading new data
-    pub fn get_current_level(&self) -> f32 {
-        *self.current_level_db.lock().unwrap()
-    }
-
-    /// Check if currently capturing
-    pub fn is_capturing(&self) -> bool {
-        self.is_capturing.load(Ordering::SeqCst)
     }
 }
 

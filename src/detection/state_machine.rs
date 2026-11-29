@@ -17,18 +17,6 @@ pub enum DetectionState {
     Cooldown,
 }
 
-/// Events that can trigger state transitions
-#[derive(Debug, Clone, Copy)]
-pub enum DetectionEvent {
-    PttPressed,
-    PttReleased,
-    AudioDetected,
-    SilenceDetected,
-    GracePeriodElapsed,
-    SilenceThresholdReached,
-    CooldownElapsed,
-}
-
 /// Detection engine state machine
 pub struct DetectionEngine {
     state: DetectionState,
@@ -60,20 +48,6 @@ impl DetectionEngine {
             notification_cooldown: Duration::from_millis(notification_cooldown_ms),
             silence_db_threshold,
         }
-    }
-
-    /// Update configuration
-    pub fn update_config(
-        &mut self,
-        grace_period_ms: u64,
-        sustained_silence_ms: u64,
-        notification_cooldown_ms: u64,
-        silence_db_threshold: f32,
-    ) {
-        self.grace_period = Duration::from_millis(grace_period_ms);
-        self.sustained_silence_threshold = Duration::from_millis(sustained_silence_ms);
-        self.notification_cooldown = Duration::from_millis(notification_cooldown_ms);
-        self.silence_db_threshold = silence_db_threshold;
     }
 
     /// Get current state
@@ -186,18 +160,6 @@ impl DetectionEngine {
             }
             DetectionState::Idle => false,
         }
-    }
-
-    /// Check if PTT is active (not idle or cooldown without PTT)
-    pub fn is_ptt_active(&self) -> bool {
-        !matches!(self.state, DetectionState::Idle)
-    }
-
-    /// Reset state machine
-    pub fn reset(&mut self) {
-        self.state = DetectionState::Idle;
-        self.ptt_press_time = None;
-        self.silence_start_time = None;
     }
 }
 

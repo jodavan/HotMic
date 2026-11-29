@@ -37,16 +37,16 @@ pub enum InitialTab {
 }
 
 /// Show the egui settings window
-pub fn show_settings(config: AppConfig, audio_level: Arc<Mutex<f32>>) {
-    show_settings_tab(config, audio_level, InitialTab::Settings);
+pub fn show_settings(config: AppConfig) {
+    show_settings_tab(config, InitialTab::Settings);
 }
 
 /// Show the about tab directly
-pub fn show_about(config: AppConfig, audio_level: Arc<Mutex<f32>>) {
-    show_settings_tab(config, audio_level, InitialTab::About);
+pub fn show_about(config: AppConfig) {
+    show_settings_tab(config, InitialTab::About);
 }
 
-fn show_settings_tab(config: AppConfig, _audio_level: Arc<Mutex<f32>>, initial: InitialTab) {
+fn show_settings_tab(config: AppConfig, initial: InitialTab) {
     // If window thread already exists, send command to show it
     if WINDOW_THREAD_SPAWNED.load(Ordering::SeqCst) {
         if let Ok(guard) = SHOW_CHANNEL.lock() {
