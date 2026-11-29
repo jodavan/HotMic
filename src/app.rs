@@ -93,6 +93,7 @@ impl App {
         // Cleanup
         self.stop_detection_timer();
         keyboard::uninstall_hooks();
+        config::finish_background_saves();
         log::info!("HotMic stopped");
 
         Ok(())

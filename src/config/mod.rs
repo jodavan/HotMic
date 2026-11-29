@@ -6,7 +6,8 @@ use anyhow::{Context, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::sync::OnceLock;
+use std::sync::Mutex;
+use std::thread::JoinHandle;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Get the configuration directory path
@@ -64,22 +65,36 @@ pub fn save_config(config: &AppConfig) -> Result<()> {
 /// Save on a background thread, in the order calls are made. For callers on the thread that
 /// owns the low-level hooks, which must not wait on the disk.
 pub fn save_config_in_background(config: AppConfig) {
-    static SAVER: OnceLock<mpsc::Sender<AppConfig>> = OnceLock::new();
-    let saver = SAVER.get_or_init(|| {
+    let mut saver = SAVER.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (tx, _) = saver.get_or_insert_with(|| {
         let (tx, rx) = mpsc::channel::<AppConfig>();
-        std::thread::spawn(move || {
+        let worker = std::thread::spawn(move || {
             for config in rx {
                 if let Err(e) = save_config(&config) {
                     log::error!("Failed to save config: {:#}", e);
                 }
             }
         });
-        tx
+        (tx, worker)
     });
-    if saver.send(config).is_err() {
+    if tx.send(config).is_err() {
         log::error!("Failed to save config: the save thread has stopped");
     }
 }
+
+/// Wait for every queued background save to finish. Call before the process exits,
+/// which would otherwise end the save thread mid-queue.
+pub fn finish_background_saves() {
+    let saver = SAVER.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
+    if let Some((tx, worker)) = saver {
+        drop(tx);
+        if worker.join().is_err() {
+            log::error!("The config save thread panicked");
+        }
+    }
+}
+
+static SAVER: Mutex<Option<(mpsc::Sender<AppConfig>, JoinHandle<()>)>> = Mutex::new(None);
 
 fn save_config_to(path: &Path, config: &AppConfig) -> Result<()> {
     if let Some(dir) = path.parent() {
