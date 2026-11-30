@@ -245,12 +245,8 @@ impl<'a> SettingsApp<'a> {
         command_rx: &'a mpsc::Receiver<ShowCommand>,
         saved: mpsc::Sender<AppConfig>,
     ) -> Self {
-        let devices = list_capture_devices().unwrap_or_default();
-        let selected_device_idx = if let Some(ref id) = config.audio_device_id {
-            devices.iter().position(|(_, dev_id)| dev_id == id).map(|i| i + 1).unwrap_or(0)
-        } else {
-            0
-        };
+        let (devices, selected_device_idx) =
+            device_choices(list_capture_devices().unwrap_or_default(), config.audio_device_id.as_deref());
         let system_sounds = notification::list_system_sounds();
         let active_tab = match initial {
             InitialTab::Settings => Tab::Hotkey,
@@ -272,12 +268,8 @@ impl<'a> SettingsApp<'a> {
     /// Reload config and refresh UI state
     fn reload_config(&mut self, config: AppConfig, tab: InitialTab) {
         self.config = config;
-        self.devices = list_capture_devices().unwrap_or_default();
-        self.selected_device_idx = if let Some(ref id) = self.config.audio_device_id {
-            self.devices.iter().position(|(_, dev_id)| dev_id == id).map(|i| i + 1).unwrap_or(0)
-        } else {
-            0
-        };
+        (self.devices, self.selected_device_idx) =
+            device_choices(list_capture_devices().unwrap_or_default(), self.config.audio_device_id.as_deref());
         self.system_sounds = notification::list_system_sounds();
         self.active_tab = match tab {
             InitialTab::Settings => Tab::Hotkey,
@@ -599,6 +591,19 @@ fn render_about_tab(ui: &mut egui::Ui) {
     });
 }
 
+/// The microphones Settings lists and the selected entry (0 is the default device). A saved
+/// microphone that is not connected stays in the list and selected, so saving other changes
+/// keeps it.
+fn device_choices(mut devices: Vec<(String, String)>, saved: Option<&str>) -> (Vec<(String, String)>, usize) {
+    let Some(id) = saved else { return (devices, 0) };
+    if let Some(i) = devices.iter().position(|(_, dev_id)| dev_id == id) {
+        return (devices, i + 1);
+    }
+    devices.push(("Saved microphone (not connected)".to_string(), id.to_string()));
+    let selected = devices.len();
+    (devices, selected)
+}
+
 /// A key or mouse button as the PTT hook identifies it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PttKey {
@@ -672,5 +677,29 @@ mod tests {
     fn mouse_button_is_captured_with_its_hook_code() {
         let mut held = vec![];
         assert_eq!(next_captured_key(&mut held, vec![MOUSE4], true), Some(MOUSE4));
+    }
+
+    fn mics() -> Vec<(String, String)> {
+        vec![("Headset".to_string(), "id-a".to_string()), ("Webcam".to_string(), "id-b".to_string())]
+    }
+
+    #[test]
+    fn connected_saved_microphone_is_selected() {
+        let (list, selected) = device_choices(mics(), Some("id-b"));
+        assert_eq!(list, mics());
+        assert_eq!(selected, 2);
+    }
+
+    #[test]
+    fn missing_saved_microphone_stays_selected() {
+        let (list, selected) = device_choices(mics(), Some("id-gone"));
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[2].1, "id-gone");
+        assert_eq!(selected, 3);
+    }
+
+    #[test]
+    fn no_saved_microphone_selects_default() {
+        assert_eq!(device_choices(mics(), None).1, 0);
     }
 }
