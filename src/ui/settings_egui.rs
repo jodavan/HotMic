@@ -317,7 +317,8 @@ impl eframe::App for SettingsApp<'_> {
         // Handle hotkey capture polling
         if let Some(held) = &mut self.capture {
             let pointer_over_window = ctx.input(|i| i.pointer.hover_pos().is_some());
-            if let Some(key) = next_captured_key(held, pressed_keys(), pointer_over_window) {
+            let click_on_window = pointer_over_window.then(primary_button);
+            if let Some(key) = next_captured_key(held, pressed_keys(), click_on_window) {
                 self.config.hotkey.virtual_key = key.code;
                 self.config.hotkey.is_mouse_button = key.is_mouse;
                 self.config.hotkey.display_name = key_name(key.code, key.is_mouse);
@@ -612,6 +613,18 @@ struct PttKey {
 }
 
 const LEFT_MOUSE: PttKey = PttKey { code: 1, is_mouse: true };
+const RIGHT_MOUSE: PttKey = PttKey { code: 2, is_mouse: true };
+
+/// The button that clicks controls. GetAsyncKeyState reports physical buttons, so with the
+/// buttons swapped in Windows settings the clicking button is the physical right one.
+fn primary_button() -> PttKey {
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
+    if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 {
+        RIGHT_MOUSE
+    } else {
+        LEFT_MOUSE
+    }
+}
 
 /// Every key and mouse button currently down, read with GetAsyncKeyState.
 fn pressed_keys() -> Vec<PttKey> {
@@ -628,15 +641,15 @@ fn pressed_keys() -> Vec<PttKey> {
 }
 
 /// The first key pressed since capture started. Keys already down at the start count only
-/// after release, and a left click inside the settings window is a click on its controls
-/// (such as Cancel), never the hotkey.
-fn next_captured_key(held: &mut Vec<PttKey>, pressed: Vec<PttKey>, pointer_over_window: bool) -> Option<PttKey> {
+/// after release. `click_on_window` is the primary button while the pointer is over the
+/// settings window: that is a click on its controls (such as Cancel), never the hotkey.
+fn next_captured_key(held: &mut Vec<PttKey>, pressed: Vec<PttKey>, click_on_window: Option<PttKey>) -> Option<PttKey> {
     held.retain(|k| pressed.contains(k));
     for key in pressed {
         if held.contains(&key) {
             continue;
         }
-        if key == LEFT_MOUSE && pointer_over_window {
+        if Some(key) == click_on_window {
             held.push(key);
             continue;
         }
@@ -655,28 +668,35 @@ mod tests {
     #[test]
     fn left_click_on_the_window_is_not_captured() {
         let mut held = vec![];
-        assert_eq!(next_captured_key(&mut held, vec![LEFT_MOUSE], true), None);
-        assert_eq!(next_captured_key(&mut held, vec![LEFT_MOUSE, F13], true), Some(F13));
+        assert_eq!(next_captured_key(&mut held, vec![LEFT_MOUSE], Some(LEFT_MOUSE)), None);
+        assert_eq!(next_captured_key(&mut held, vec![LEFT_MOUSE, F13], Some(LEFT_MOUSE)), Some(F13));
     }
 
     #[test]
     fn left_click_outside_the_window_is_captured() {
         let mut held = vec![];
-        assert_eq!(next_captured_key(&mut held, vec![LEFT_MOUSE], false), Some(LEFT_MOUSE));
+        assert_eq!(next_captured_key(&mut held, vec![LEFT_MOUSE], None), Some(LEFT_MOUSE));
     }
 
     #[test]
     fn key_held_when_capture_starts_counts_only_after_release() {
         let mut held = vec![F13];
-        assert_eq!(next_captured_key(&mut held, vec![F13], false), None);
-        assert_eq!(next_captured_key(&mut held, vec![], false), None);
-        assert_eq!(next_captured_key(&mut held, vec![F13], false), Some(F13));
+        assert_eq!(next_captured_key(&mut held, vec![F13], None), None);
+        assert_eq!(next_captured_key(&mut held, vec![], None), None);
+        assert_eq!(next_captured_key(&mut held, vec![F13], None), Some(F13));
     }
 
     #[test]
     fn mouse_button_is_captured_with_its_hook_code() {
         let mut held = vec![];
-        assert_eq!(next_captured_key(&mut held, vec![MOUSE4], true), Some(MOUSE4));
+        assert_eq!(next_captured_key(&mut held, vec![MOUSE4], Some(LEFT_MOUSE)), Some(MOUSE4));
+    }
+
+    #[test]
+    fn with_buttons_swapped_the_right_click_on_the_window_is_not_captured() {
+        let mut held = vec![];
+        assert_eq!(next_captured_key(&mut held, vec![RIGHT_MOUSE], Some(RIGHT_MOUSE)), None);
+        assert_eq!(next_captured_key(&mut held, vec![LEFT_MOUSE], Some(RIGHT_MOUSE)), Some(LEFT_MOUSE));
     }
 
     fn mics() -> Vec<(String, String)> {
