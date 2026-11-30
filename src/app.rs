@@ -12,6 +12,7 @@ use anyhow::Result;
 use muda::{CheckMenuItem, MenuEvent};
 use std::path::PathBuf;
 use std::sync::mpsc;
+use std::time::Instant;
 use tray_icon::{TrayIcon, TrayIconBuilder};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -275,7 +276,7 @@ impl App {
             self.audio_failed(e);
             return;
         }
-        self.detection.on_ptt_pressed();
+        self.detection.on_ptt_pressed(Instant::now());
         self.start_detection_timer();
     }
 
@@ -331,11 +332,11 @@ impl App {
             Ok(None) => return,
             Err(e) => return self.audio_failed(e),
         };
-        let should_notify = self.detection.on_audio_level(level_db);
+        let should_notify = self.detection.on_audio_level(level_db, Instant::now());
 
         let icon_state = match self.detection.state() {
             DetectionState::Speaking => IconState::Active,
-            DetectionState::MutedDetected | DetectionState::Cooldown => IconState::Muted,
+            DetectionState::MutedDetected => IconState::Muted,
             _ => IconState::Idle,
         };
         self.update_tray_icon(icon_state);
