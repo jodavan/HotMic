@@ -220,6 +220,7 @@ impl App {
         if let Some(item) = &self.monitoring_item {
             item.set_checked(self.config.monitoring_enabled);
         }
+        ui::set_monitoring(self.config.monitoring_enabled);
         self.process_detection();
     }
 

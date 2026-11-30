@@ -26,6 +26,8 @@ const WINDOW_TITLE: &str = "HotMic Settings";
 #[derive(Clone)]
 enum ShowCommand {
     Show(InitialTab, AppConfig),
+    /// The tray changed monitoring; an open window follows it.
+    Monitoring(bool),
 }
 
 /// Which tab to open initially
@@ -43,6 +45,16 @@ pub fn show_settings(config: AppConfig, saved: mpsc::Sender<AppConfig>) {
 /// Show the about tab directly
 pub fn show_about(config: AppConfig, saved: mpsc::Sender<AppConfig>) {
     show_settings_tab(config, saved, InitialTab::About);
+}
+
+/// Keep an open Settings window's monitoring checkbox in step with the tray, so saving it
+/// does not undo a tray change.
+pub fn set_monitoring(enabled: bool) {
+    if let Ok(guard) = SHOW_CHANNEL.lock() {
+        if let Some(tx) = guard.as_ref() {
+            let _ = tx.send(ShowCommand::Monitoring(enabled));
+        }
+    }
 }
 
 fn show_settings_tab(config: AppConfig, saved: mpsc::Sender<AppConfig>, initial: InitialTab) {
@@ -241,6 +253,7 @@ impl eframe::App for SettingsApp {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
+                ShowCommand::Monitoring(enabled) => self.config.monitoring_enabled = enabled,
             }
         }
 
