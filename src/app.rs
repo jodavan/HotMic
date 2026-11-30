@@ -47,6 +47,11 @@ impl App {
         // The name always follows the stored key, which is what the hook matches. Older
         // versions stored mouse names that did not match their codes.
         config.hotkey.display_name = keyboard::key_name(config.hotkey.virtual_key, config.hotkey.is_mouse_button);
+        // The Run key, not the file, decides whether Windows starts HotMic.
+        match startup::starts_with_windows() {
+            Ok(enabled) => config.start_with_windows = enabled,
+            Err(e) => log::error!("{:#}", e),
+        }
 
         keyboard::set_ptt_key(config.hotkey.virtual_key, config.hotkey.is_mouse_button);
         let detection = DetectionEngine::new(&config.detection);
