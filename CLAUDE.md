@@ -148,7 +148,7 @@ Config stored at `%APPDATA%\HotMic\config.json`. Missing fields get defaults; a 
 | Mouse4 | 4 | - (set `is_mouse_button: true`) |
 | Mouse5 | 5 | - (set `is_mouse_button: true`) |
 
-**Note:** Key capture uses `GetAsyncKeyState` to scan every virtual key the hook can match (0x08-0xFE, without the generic Shift/Ctrl/Alt codes, since the hook reports left and right separately), including keys like Pause/Break that egui doesn't support natively. Mouse buttons are stored as the hook's button number (1-5); `keyboard/keys.rs` maps them to virtual keys and names.
+**Note:** Key capture uses `GetAsyncKeyState` to scan every virtual key the hook can match (Ctrl+Break and 0x08-0xFE, without the generic Shift/Ctrl/Alt codes, since the hook reports left and right separately), including keys like Pause/Break that egui doesn't support natively. Mouse buttons are stored as the hook's button number (1-5); `keyboard/keys.rs` maps them to virtual keys and names.
 
 ## Adding Features
 
@@ -173,7 +173,7 @@ Add new module in `notification/` directory:
 ## Architecture Notes
 
 ### Settings Window (EventLoop Limitation)
-winit allows one event loop per thread, and eframe reuses it so a window can close and reopen on the same thread. One settings thread opens the window per request and, while it is closed, waits on its own message queue (winit destroys a closed window by posting it a message). Do not hide the window instead of closing it: eframe then polls and uses a full CPU core. See `ui/settings_egui.rs`.
+winit allows one event loop per process, so the app must never create a second one. eframe keeps that loop on the thread that first ran a window and reuses it, so a window can close and reopen there. One settings thread opens the window per request and, while it is closed, waits on its own message queue (winit destroys a closed window by posting it a message). Do not hide the window instead of closing it: eframe then polls and uses a full CPU core. See `ui/settings_egui.rs`.
 
 ### Audio Capture
 WASAPI is used for low-latency audio capture. COM is initialized once per thread. Audio samples are only captured while PTT is pressed to minimize CPU usage. Supported mix formats are 32-bit float and 16/32-bit PCM; anything else fails when the device opens, so it can never read as silence.
