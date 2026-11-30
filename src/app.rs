@@ -293,10 +293,11 @@ impl App {
         }
         self.stop_detection_timer();
         self.detection.on_ptt_released();
-        if let Some(audio) = &self.audio {
-            if let Err(e) = audio.stop() {
-                log::error!("Failed to stop microphone capture: {:#}", e);
-            }
+        if let Some(Err(e)) = self.audio.as_ref().map(|audio| audio.stop()) {
+            // A capture that failed to stop still counts as started; drop it so the next
+            // press opens a fresh one.
+            log::error!("Failed to stop microphone capture: {:#}", e);
+            self.audio = None;
         }
         self.last_ptt_state = false;
     }
