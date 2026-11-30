@@ -16,40 +16,46 @@ fn run_value(exe: &Path) -> String {
 
 /// Set or remove the app from Windows startup
 pub fn set_start_with_windows(enable: bool) -> Result<()> {
-    unsafe {
-        if enable {
-            let exe = std::env::current_exe()?;
-            let value: Vec<u16> = run_value(&exe).encode_utf16().chain(std::iter::once(0)).collect();
-            RegSetKeyValueW(
-                HKEY_CURRENT_USER,
-                RUN_KEY,
-                VALUE_NAME,
-                REG_SZ.0,
-                Some(value.as_ptr() as *const _),
-                (value.len() * 2) as u32,
-            )
-            .ok()
-            .context("Failed to add HotMic to Windows startup")?;
-            log::info!("Added HotMic to Windows startup");
-        } else {
-            let result = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, VALUE_NAME);
-            if result != ERROR_FILE_NOT_FOUND {
-                result.ok().context("Failed to remove HotMic from Windows startup")?;
-            }
-            log::info!("Removed HotMic from Windows startup");
+    set_entry(RUN_KEY, enable, &std::env::current_exe()?)
+}
+
+fn set_entry(key: PCWSTR, enable: bool, exe: &Path) -> Result<()> {
+    if enable {
+        write_entry(key, &run_value(exe)).context("Failed to add HotMic to Windows startup")?;
+        log::info!("Added HotMic to Windows startup");
+    } else {
+        let result = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key, VALUE_NAME) };
+        if result != ERROR_FILE_NOT_FOUND {
+            result.ok().context("Failed to remove HotMic from Windows startup")?;
         }
+        log::info!("Removed HotMic from Windows startup");
     }
     Ok(())
 }
 
-/// Whether Windows starts this copy of HotMic at sign-in, read from the Run key.
-pub fn starts_with_windows() -> Result<bool> {
+fn write_entry(key: PCWSTR, value: &str) -> windows::core::Result<()> {
+    let value: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            key,
+            VALUE_NAME,
+            REG_SZ.0,
+            Some(value.as_ptr() as *const _),
+            (value.len() * 2) as u32,
+        )
+        .ok()
+    }
+}
+
+/// The HotMic value under `key`, or None when there is none.
+fn read_entry(key: PCWSTR) -> Result<Option<String>> {
     let mut buffer = vec![0u16; 1024];
     let mut size = (buffer.len() * 2) as u32;
     let result = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
-            RUN_KEY,
+            key,
             VALUE_NAME,
             RRF_RT_REG_SZ,
             None,
@@ -58,17 +64,27 @@ pub fn starts_with_windows() -> Result<bool> {
         )
     };
     if result == ERROR_FILE_NOT_FOUND {
-        return Ok(false);
+        return Ok(None);
     }
     result.ok().context("Failed to read the Windows startup entry")?;
     let len = (size as usize / 2).saturating_sub(1);
-    let value = String::from_utf16_lossy(&buffer[..len]);
-    match classify(&value, &std::env::current_exe()?) {
+    Ok(Some(String::from_utf16_lossy(&buffer[..len])))
+}
+
+/// Whether Windows starts this copy of HotMic at sign-in, read from the Run key.
+pub fn starts_with_windows() -> Result<bool> {
+    starts_exe(RUN_KEY, &std::env::current_exe()?)
+}
+
+/// Whether the value under `key` starts `exe`. A bare path written by v0.1.0 is rewritten quoted.
+fn starts_exe(key: PCWSTR, exe: &Path) -> Result<bool> {
+    let Some(value) = read_entry(key)? else { return Ok(false) };
+    match classify(&value, exe) {
         RunEntry::ThisExe => Ok(true),
         RunEntry::ThisExeUnquoted => {
             // Windows still starts it; rewrite it in the quoted form. If that fails the old
             // value stays and still works, so report it and carry on.
-            match set_start_with_windows(true) {
+            match set_entry(key, true, exe) {
                 Ok(()) => log::info!("Rewrote the Windows startup entry from v0.1.0 with quotes"),
                 Err(e) => log::error!("Failed to rewrite the v0.1.0 startup entry: {:#}", e),
             }
@@ -117,5 +133,26 @@ mod tests {
         // v0.1.0 wrote the bare path; it still starts this exe and is rewritten quoted
         assert_eq!(classify(r"C:\Tools\hotmic.exe", exe), RunEntry::ThisExeUnquoted);
         assert_eq!(classify(r#""C:\Other\hotmic.exe""#, exe), RunEntry::Other);
+    }
+
+    #[test]
+    fn a_v0_1_0_entry_is_rewritten_quoted_and_still_counts_as_on() {
+        // A throwaway key under HKCU, not the real Run key
+        let parent = format!("Software\\HotMic-test-{}", std::process::id());
+        let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+        let parent_w = wide(&parent);
+        let key_w = wide(&format!("{parent}\\Run"));
+        let key = PCWSTR(key_w.as_ptr());
+        let exe = Path::new(r"C:\Tools\hotmic.exe");
+
+        write_entry(key, r"C:\Tools\hotmic.exe").unwrap();
+        let on = starts_exe(key, exe);
+        let stored = read_entry(key);
+        unsafe {
+            let _ = windows::Win32::System::Registry::RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(parent_w.as_ptr()));
+        }
+
+        assert!(on.unwrap());
+        assert_eq!(stored.unwrap().as_deref(), Some(r#""C:\Tools\hotmic.exe""#));
     }
 }
