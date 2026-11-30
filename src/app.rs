@@ -47,11 +47,7 @@ impl App {
         // The name always follows the stored key, which is what the hook matches. Older
         // versions stored mouse names that did not match their codes.
         config.hotkey.display_name = keyboard::key_name(config.hotkey.virtual_key, config.hotkey.is_mouse_button);
-        // The Run key, not the file, decides whether Windows starts HotMic.
-        match startup::starts_with_windows() {
-            Ok(enabled) => config.start_with_windows = enabled,
-            Err(e) => log::error!("{:#}", e),
-        }
+        read_start_with_windows(&mut config);
 
         keyboard::set_ptt_key(config.hotkey.virtual_key, config.hotkey.is_mouse_button);
         let detection = DetectionEngine::new(&config.detection);
@@ -203,7 +199,8 @@ impl App {
 
     /// Make `config` the live configuration: apply every part of it to the running app, then save it.
     fn apply_config(&mut self, config: AppConfig) {
-        if config.start_with_windows != self.config.start_with_windows {
+        let startup_changed = config.start_with_windows != self.config.start_with_windows;
+        if startup_changed {
             if let Err(e) = startup::set_start_with_windows(config.start_with_windows) {
                 log::error!("Failed to update Windows startup entry: {:#}", e);
             }
@@ -213,6 +210,10 @@ impl App {
         keyboard::set_ptt_key(config.hotkey.virtual_key, config.hotkey.is_mouse_button);
         self.detection.apply_config(&config.detection);
         self.config = config;
+        if startup_changed {
+            // Keep what Windows will actually do, also when the write failed.
+            read_start_with_windows(&mut self.config);
+        }
 
         if device_changed {
             self.release_ptt();
@@ -365,10 +366,12 @@ impl App {
             }
             MenuAction::Settings => {
                 log::info!("Settings requested");
+                read_start_with_windows(&mut self.config);
                 ui::show_settings(self.config.clone(), self.settings_tx.clone());
             }
             MenuAction::About => {
                 log::info!("About requested");
+                read_start_with_windows(&mut self.config);
                 ui::show_about(self.config.clone(), self.settings_tx.clone());
             }
             MenuAction::Exit => {
@@ -394,5 +397,13 @@ fn show_mute_alert(sound: &SoundConfig, popup: &PopupConfig, toast: &ToastConfig
         if let Err(e) = notification::show_mute_warning() {
             log::error!("Failed to show mute notification: {:#}", e);
         }
+    }
+}
+
+/// The Run key, not the file, decides whether Windows starts HotMic.
+fn read_start_with_windows(config: &mut AppConfig) {
+    match startup::starts_with_windows() {
+        Ok(enabled) => config.start_with_windows = enabled,
+        Err(e) => log::error!("{:#}", e),
     }
 }
