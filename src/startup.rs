@@ -63,7 +63,12 @@ pub fn starts_with_windows() -> Result<bool> {
     result.ok().context("Failed to read the Windows startup entry")?;
     let len = (size as usize / 2).saturating_sub(1);
     let value = String::from_utf16_lossy(&buffer[..len]);
-    Ok(value == run_value(&std::env::current_exe()?))
+    Ok(starts_this_exe(&value, &std::env::current_exe()?))
+}
+
+/// Whether a Run value starts `exe`: the quoted form written now, or the bare path v0.1.0 wrote.
+fn starts_this_exe(value: &str, exe: &Path) -> bool {
+    value == run_value(exe) || value == exe.display().to_string()
 }
 
 #[cfg(test)]
@@ -76,5 +81,14 @@ mod tests {
             run_value(Path::new(r"C:\Program Files\HotMic\hotmic.exe")),
             r#""C:\Program Files\HotMic\hotmic.exe""#
         );
+    }
+
+    #[test]
+    fn recognizes_the_quoted_and_the_v0_1_0_unquoted_value() {
+        let exe = Path::new(r"C:\Tools\hotmic.exe");
+        assert!(starts_this_exe(r#""C:\Tools\hotmic.exe""#, exe));
+        // v0.1.0 wrote the bare path
+        assert!(starts_this_exe(r"C:\Tools\hotmic.exe", exe));
+        assert!(!starts_this_exe(r#""C:\Other\hotmic.exe""#, exe));
     }
 }
