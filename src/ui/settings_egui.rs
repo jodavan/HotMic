@@ -5,6 +5,7 @@
 
 use crate::audio::list_capture_devices;
 use crate::config::AppConfig;
+use crate::keyboard::{capturable_keyboard_vks, key_name, MOUSE_BUTTONS};
 use crate::main_thread::{self, WM_APP_CONFIG_SAVED};
 use crate::notification;
 use crate::tray;
@@ -140,7 +141,8 @@ struct SettingsApp {
     selected_device_idx: usize,
     system_sounds: Vec<(String, String)>,
     active_tab: Tab,
-    capturing_hotkey: bool,
+    /// While capturing a hotkey: keys that were already down, which do not count until released
+    capture: Option<Vec<PttKey>>,
     /// Where saved configurations go; the main thread owns and applies them
     saved: mpsc::Sender<AppConfig>,
     /// Channel to receive show commands
@@ -183,7 +185,7 @@ impl SettingsApp {
             selected_device_idx,
             system_sounds,
             active_tab,
-            capturing_hotkey: false,
+            capture: None,
             saved,
             command_rx,
             visible: true,
@@ -204,7 +206,7 @@ impl SettingsApp {
             InitialTab::Settings => Tab::Hotkey,
             InitialTab::About => Tab::About,
         };
-        self.capturing_hotkey = false;
+        self.capture = None;
     }
 
     fn save(&mut self) {
@@ -260,12 +262,13 @@ impl eframe::App for SettingsApp {
         }
 
         // Handle hotkey capture polling
-        if self.capturing_hotkey {
-            if let Some((vk, name, is_mouse)) = detect_pressed_key() {
-                self.config.hotkey.virtual_key = vk;
-                self.config.hotkey.display_name = name;
-                self.config.hotkey.is_mouse_button = is_mouse;
-                self.capturing_hotkey = false;
+        if let Some(held) = &mut self.capture {
+            let pointer_over_window = ctx.input(|i| i.pointer.hover_pos().is_some());
+            if let Some(key) = next_captured_key(held, pressed_keys(), pointer_over_window) {
+                self.config.hotkey.virtual_key = key.code;
+                self.config.hotkey.is_mouse_button = key.is_mouse;
+                self.config.hotkey.display_name = key_name(key.code, key.is_mouse);
+                self.capture = None;
             }
             ctx.request_repaint();
         }
@@ -307,7 +310,7 @@ impl SettingsApp {
             .show(ui, |ui| {
                 ui.label("Push-to-Talk Key:");
                 ui.horizontal(|ui| {
-                    let display_text = if self.capturing_hotkey {
+                    let display_text = if self.capture.is_some() {
                         "Press any key...".to_string()
                     } else {
                         self.config.hotkey.display_name.clone()
@@ -315,9 +318,12 @@ impl SettingsApp {
                     ui.add(egui::TextEdit::singleline(&mut display_text.clone())
                         .desired_width(150.0)
                         .interactive(false));
-                    let btn_text = if self.capturing_hotkey { "Cancel" } else { "Capture..." };
+                    let btn_text = if self.capture.is_some() { "Cancel" } else { "Capture..." };
                     if ui.button(btn_text).clicked() {
-                        self.capturing_hotkey = !self.capturing_hotkey;
+                        self.capture = match self.capture {
+                            Some(_) => None,
+                            None => Some(pressed_keys()),
+                        };
                     }
                 });
                 ui.end_row();
@@ -490,56 +496,78 @@ fn render_about_tab(ui: &mut egui::Ui) {
     });
 }
 
-/// Detect which key is currently pressed using GetAsyncKeyState
-fn detect_pressed_key() -> Option<(u32, String, bool)> {
+/// A key or mouse button as the PTT hook identifies it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PttKey {
+    code: u32,
+    is_mouse: bool,
+}
+
+const LEFT_MOUSE: PttKey = PttKey { code: 1, is_mouse: true };
+
+/// Every key and mouse button currently down, read with GetAsyncKeyState.
+fn pressed_keys() -> Vec<PttKey> {
     use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    let down = |vk: u32| unsafe { GetAsyncKeyState(vk as i32) } < 0;
 
-    let mouse_buttons = [
-        (1, "Mouse Left"),
-        (2, "Mouse Right"),
-        (4, "Mouse Middle"),
-        (5, "Mouse 4 (Back)"),
-        (6, "Mouse 5 (Forward)"),
-    ];
+    let mut keys: Vec<PttKey> = MOUSE_BUTTONS
+        .iter()
+        .filter(|b| down(b.vk))
+        .map(|b| PttKey { code: b.code, is_mouse: true })
+        .collect();
+    keys.extend(capturable_keyboard_vks().filter(|&vk| down(vk)).map(|vk| PttKey { code: vk, is_mouse: false }));
+    keys
+}
 
-    for (vk, name) in &mouse_buttons {
-        unsafe {
-            if GetAsyncKeyState(*vk as i32) < 0 {
-                return Some((*vk, name.to_string(), true));
-            }
+/// The first key pressed since capture started. Keys already down at the start count only
+/// after release, and a left click inside the settings window is a click on its controls
+/// (such as Cancel), never the hotkey.
+fn next_captured_key(held: &mut Vec<PttKey>, pressed: Vec<PttKey>, pointer_over_window: bool) -> Option<PttKey> {
+    held.retain(|k| pressed.contains(k));
+    for key in pressed {
+        if held.contains(&key) {
+            continue;
         }
-    }
-
-    let key_names: [(u32, &str); 30] = [
-        (0x14, "Caps Lock"), (0x13, "Pause"), (0x91, "Scroll Lock"),
-        (0x2D, "Insert"), (0x24, "Home"), (0x21, "Page Up"),
-        (0x23, "End"), (0x22, "Page Down"),
-        (0x7C, "F13"), (0x7D, "F14"), (0x7E, "F15"), (0x7F, "F16"),
-        (0x80, "F17"), (0x81, "F18"), (0x82, "F19"), (0x83, "F20"),
-        (0x84, "F21"), (0x85, "F22"), (0x86, "F23"), (0x87, "F24"),
-        (0xA0, "Left Shift"), (0xA1, "Right Shift"),
-        (0xA2, "Left Control"), (0xA3, "Right Control"),
-        (0xA4, "Left Alt"), (0xA5, "Right Alt"),
-        (0xC0, "Tilde (~)"), (0xDD, "Right Bracket"),
-        (0xDB, "Left Bracket"), (0xDC, "Backslash"),
-    ];
-
-    for (vk, name) in &key_names {
-        unsafe {
-            if GetAsyncKeyState(*vk as i32) < 0 {
-                return Some((*vk, name.to_string(), false));
-            }
+        if key == LEFT_MOUSE && pointer_over_window {
+            held.push(key);
+            continue;
         }
+        return Some(key);
     }
-
-    for fk in 0x70u32..=0x7B {
-        unsafe {
-            if GetAsyncKeyState(fk as i32) < 0 {
-                let name = format!("F{}", fk - 0x70 + 1);
-                return Some((fk, name, false));
-            }
-        }
-    }
-
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const F13: PttKey = PttKey { code: 0x7C, is_mouse: false };
+    const MOUSE4: PttKey = PttKey { code: 4, is_mouse: true };
+
+    #[test]
+    fn left_click_on_the_window_is_not_captured() {
+        let mut held = vec![];
+        assert_eq!(next_captured_key(&mut held, vec![LEFT_MOUSE], true), None);
+        assert_eq!(next_captured_key(&mut held, vec![LEFT_MOUSE, F13], true), Some(F13));
+    }
+
+    #[test]
+    fn left_click_outside_the_window_is_captured() {
+        let mut held = vec![];
+        assert_eq!(next_captured_key(&mut held, vec![LEFT_MOUSE], false), Some(LEFT_MOUSE));
+    }
+
+    #[test]
+    fn key_held_when_capture_starts_counts_only_after_release() {
+        let mut held = vec![F13];
+        assert_eq!(next_captured_key(&mut held, vec![F13], false), None);
+        assert_eq!(next_captured_key(&mut held, vec![], false), None);
+        assert_eq!(next_captured_key(&mut held, vec![F13], false), Some(F13));
+    }
+
+    #[test]
+    fn mouse_button_is_captured_with_its_hook_code() {
+        let mut held = vec![];
+        assert_eq!(next_captured_key(&mut held, vec![MOUSE4], true), Some(MOUSE4));
+    }
 }

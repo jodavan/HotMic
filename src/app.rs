@@ -42,7 +42,10 @@ pub struct App {
 impl App {
     /// Create a new application instance
     pub fn new() -> Result<Self> {
-        let config::LoadedConfig { config, replaced_file } = config::load_config()?;
+        let config::LoadedConfig { mut config, replaced_file } = config::load_config()?;
+        // The name always follows the stored key, which is what the hook matches. Older
+        // versions stored mouse names that did not match their codes.
+        config.hotkey.display_name = keyboard::key_name(config.hotkey.virtual_key, config.hotkey.is_mouse_button);
 
         keyboard::set_ptt_key(config.hotkey.virtual_key, config.hotkey.is_mouse_button);
         let detection = DetectionEngine::new(&config.detection);
