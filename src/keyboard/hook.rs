@@ -94,9 +94,15 @@ type HookProc = unsafe extern "system" fn(i32, WPARAM, LPARAM) -> LRESULT;
 /// A low-level hook routes every system input event of its kind through this thread.
 /// Must run on the main thread.
 pub fn sync_hooks(monitoring_enabled: bool) -> anyhow::Result<()> {
-    let is_mouse = PTT_IS_MOUSE.load(Ordering::SeqCst);
-    set_hook(&KEYBOARD_HOOK, monitoring_enabled && !is_mouse, WH_KEYBOARD_LL, keyboard_hook_proc, "keyboard")?;
-    set_hook(&MOUSE_HOOK, monitoring_enabled && is_mouse, WH_MOUSE_LL, mouse_hook_proc, "mouse")?;
+    // Remove the unneeded hook first: removing one clears the pressed state, and installing
+    // one samples whether the key is already held, which must be the last word.
+    if PTT_IS_MOUSE.load(Ordering::SeqCst) {
+        set_hook(&KEYBOARD_HOOK, false, WH_KEYBOARD_LL, keyboard_hook_proc, "keyboard")?;
+        set_hook(&MOUSE_HOOK, monitoring_enabled, WH_MOUSE_LL, mouse_hook_proc, "mouse")?;
+    } else {
+        set_hook(&MOUSE_HOOK, false, WH_MOUSE_LL, mouse_hook_proc, "mouse")?;
+        set_hook(&KEYBOARD_HOOK, monitoring_enabled, WH_KEYBOARD_LL, keyboard_hook_proc, "keyboard")?;
+    }
     Ok(())
 }
 
