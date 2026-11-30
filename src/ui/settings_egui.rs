@@ -245,12 +245,8 @@ impl<'a> SettingsApp<'a> {
         command_rx: &'a mpsc::Receiver<ShowCommand>,
         saved: mpsc::Sender<AppConfig>,
     ) -> Self {
-        let devices = list_capture_devices().unwrap_or_default();
-        let selected_device_idx = if let Some(ref id) = config.audio_device_id {
-            devices.iter().position(|(_, dev_id)| dev_id == id).map(|i| i + 1).unwrap_or(0)
-        } else {
-            0
-        };
+        let (devices, selected_device_idx) =
+            device_choices(list_capture_devices().unwrap_or_default(), config.audio_device_id.as_deref());
         let system_sounds = notification::list_system_sounds();
         let active_tab = match initial {
             InitialTab::Settings => Tab::Hotkey,
@@ -272,12 +268,8 @@ impl<'a> SettingsApp<'a> {
     /// Reload config and refresh UI state
     fn reload_config(&mut self, config: AppConfig, tab: InitialTab) {
         self.config = config;
-        self.devices = list_capture_devices().unwrap_or_default();
-        self.selected_device_idx = if let Some(ref id) = self.config.audio_device_id {
-            self.devices.iter().position(|(_, dev_id)| dev_id == id).map(|i| i + 1).unwrap_or(0)
-        } else {
-            0
-        };
+        (self.devices, self.selected_device_idx) =
+            device_choices(list_capture_devices().unwrap_or_default(), self.config.audio_device_id.as_deref());
         self.system_sounds = notification::list_system_sounds();
         self.active_tab = match tab {
             InitialTab::Settings => Tab::Hotkey,
@@ -325,7 +317,8 @@ impl eframe::App for SettingsApp<'_> {
         // Handle hotkey capture polling
         if let Some(held) = &mut self.capture {
             let pointer_over_window = ctx.input(|i| i.pointer.hover_pos().is_some());
-            if let Some(key) = next_captured_key(held, pressed_keys(), pointer_over_window) {
+            let click_on_window = pointer_over_window.then(primary_button);
+            if let Some(key) = next_captured_key(held, pressed_keys(), click_on_window) {
                 self.config.hotkey.virtual_key = key.code;
                 self.config.hotkey.is_mouse_button = key.is_mouse;
                 self.config.hotkey.display_name = key_name(key.code, key.is_mouse);
@@ -599,6 +592,19 @@ fn render_about_tab(ui: &mut egui::Ui) {
     });
 }
 
+/// The microphones Settings lists and the selected entry (0 is the default device). A saved
+/// microphone that is not connected stays in the list and selected, so saving other changes
+/// keeps it.
+fn device_choices(mut devices: Vec<(String, String)>, saved: Option<&str>) -> (Vec<(String, String)>, usize) {
+    let Some(id) = saved else { return (devices, 0) };
+    if let Some(i) = devices.iter().position(|(_, dev_id)| dev_id == id) {
+        return (devices, i + 1);
+    }
+    devices.push(("Saved microphone (not connected)".to_string(), id.to_string()));
+    let selected = devices.len();
+    (devices, selected)
+}
+
 /// A key or mouse button as the PTT hook identifies it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PttKey {
@@ -607,6 +613,18 @@ struct PttKey {
 }
 
 const LEFT_MOUSE: PttKey = PttKey { code: 1, is_mouse: true };
+const RIGHT_MOUSE: PttKey = PttKey { code: 2, is_mouse: true };
+
+/// The button that clicks controls. GetAsyncKeyState reports physical buttons, so with the
+/// buttons swapped in Windows settings the clicking button is the physical right one.
+fn primary_button() -> PttKey {
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
+    if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 {
+        RIGHT_MOUSE
+    } else {
+        LEFT_MOUSE
+    }
+}
 
 /// Every key and mouse button currently down, read with GetAsyncKeyState.
 fn pressed_keys() -> Vec<PttKey> {
@@ -623,15 +641,15 @@ fn pressed_keys() -> Vec<PttKey> {
 }
 
 /// The first key pressed since capture started. Keys already down at the start count only
-/// after release, and a left click inside the settings window is a click on its controls
-/// (such as Cancel), never the hotkey.
-fn next_captured_key(held: &mut Vec<PttKey>, pressed: Vec<PttKey>, pointer_over_window: bool) -> Option<PttKey> {
+/// after release. `click_on_window` is the primary button while the pointer is over the
+/// settings window: that is a click on its controls (such as Cancel), never the hotkey.
+fn next_captured_key(held: &mut Vec<PttKey>, pressed: Vec<PttKey>, click_on_window: Option<PttKey>) -> Option<PttKey> {
     held.retain(|k| pressed.contains(k));
     for key in pressed {
         if held.contains(&key) {
             continue;
         }
-        if key == LEFT_MOUSE && pointer_over_window {
+        if Some(key) == click_on_window {
             held.push(key);
             continue;
         }
@@ -650,27 +668,58 @@ mod tests {
     #[test]
     fn left_click_on_the_window_is_not_captured() {
         let mut held = vec![];
-        assert_eq!(next_captured_key(&mut held, vec![LEFT_MOUSE], true), None);
-        assert_eq!(next_captured_key(&mut held, vec![LEFT_MOUSE, F13], true), Some(F13));
+        assert_eq!(next_captured_key(&mut held, vec![LEFT_MOUSE], Some(LEFT_MOUSE)), None);
+        assert_eq!(next_captured_key(&mut held, vec![LEFT_MOUSE, F13], Some(LEFT_MOUSE)), Some(F13));
     }
 
     #[test]
     fn left_click_outside_the_window_is_captured() {
         let mut held = vec![];
-        assert_eq!(next_captured_key(&mut held, vec![LEFT_MOUSE], false), Some(LEFT_MOUSE));
+        assert_eq!(next_captured_key(&mut held, vec![LEFT_MOUSE], None), Some(LEFT_MOUSE));
     }
 
     #[test]
     fn key_held_when_capture_starts_counts_only_after_release() {
         let mut held = vec![F13];
-        assert_eq!(next_captured_key(&mut held, vec![F13], false), None);
-        assert_eq!(next_captured_key(&mut held, vec![], false), None);
-        assert_eq!(next_captured_key(&mut held, vec![F13], false), Some(F13));
+        assert_eq!(next_captured_key(&mut held, vec![F13], None), None);
+        assert_eq!(next_captured_key(&mut held, vec![], None), None);
+        assert_eq!(next_captured_key(&mut held, vec![F13], None), Some(F13));
     }
 
     #[test]
     fn mouse_button_is_captured_with_its_hook_code() {
         let mut held = vec![];
-        assert_eq!(next_captured_key(&mut held, vec![MOUSE4], true), Some(MOUSE4));
+        assert_eq!(next_captured_key(&mut held, vec![MOUSE4], Some(LEFT_MOUSE)), Some(MOUSE4));
+    }
+
+    #[test]
+    fn with_buttons_swapped_the_right_click_on_the_window_is_not_captured() {
+        let mut held = vec![];
+        assert_eq!(next_captured_key(&mut held, vec![RIGHT_MOUSE], Some(RIGHT_MOUSE)), None);
+        assert_eq!(next_captured_key(&mut held, vec![LEFT_MOUSE], Some(RIGHT_MOUSE)), Some(LEFT_MOUSE));
+    }
+
+    fn mics() -> Vec<(String, String)> {
+        vec![("Headset".to_string(), "id-a".to_string()), ("Webcam".to_string(), "id-b".to_string())]
+    }
+
+    #[test]
+    fn connected_saved_microphone_is_selected() {
+        let (list, selected) = device_choices(mics(), Some("id-b"));
+        assert_eq!(list, mics());
+        assert_eq!(selected, 2);
+    }
+
+    #[test]
+    fn missing_saved_microphone_stays_selected() {
+        let (list, selected) = device_choices(mics(), Some("id-gone"));
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[2].1, "id-gone");
+        assert_eq!(selected, 3);
+    }
+
+    #[test]
+    fn no_saved_microphone_selects_default() {
+        assert_eq!(device_choices(mics(), None).1, 0);
     }
 }
