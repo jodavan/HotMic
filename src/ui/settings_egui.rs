@@ -390,6 +390,14 @@ impl SettingsApp {
         });
         ui.add_space(10.0);
         ui.horizontal(|ui| {
+            ui.label("Silence Before Alert:");
+            let mut silence_ms = self.config.detection.sustained_silence_ms as i32;
+            if ui.add(egui::Slider::new(&mut silence_ms, 200..=3000).suffix(" ms")).changed() {
+                self.config.detection.sustained_silence_ms = silence_ms as u64;
+            }
+        });
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
             ui.label("Cooldown:");
             let mut cooldown_sec = (self.config.detection.notification_cooldown_ms / 1000) as i32;
             if ui.add(egui::Slider::new(&mut cooldown_sec, 1..=30).suffix(" sec")).changed() {
@@ -484,10 +492,30 @@ impl SettingsApp {
         ui.add_space(15.0);
         ui.horizontal(|ui| {
             ui.checkbox(&mut self.config.popup.enabled, "Enable popup notification");
-            if self.config.popup.enabled {
-                if ui.button("Test").clicked() {
-                    notification::show_overlay_notification(3000);
+            if self.config.popup.enabled && ui.button("Test").clicked() {
+                notification::show_overlay_notification(self.config.popup.display_duration_ms);
+            }
+        });
+        if self.config.popup.enabled {
+            ui.horizontal(|ui| {
+                ui.add_space(20.0);
+                ui.label("Show for:");
+                let mut seconds = (self.config.popup.display_duration_ms / 1000) as i32;
+                if ui.add(egui::Slider::new(&mut seconds, 1..=10).suffix(" sec")).changed() {
+                    self.config.popup.display_duration_ms = seconds as u64 * 1000;
                 }
+            });
+        }
+
+        ui.add_space(15.0);
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.config.toast.enabled, "Enable toast notification");
+            if self.config.toast.enabled && ui.button("Test").clicked() {
+                std::thread::spawn(|| {
+                    if let Err(e) = notification::show_mute_warning() {
+                        log::error!("Failed to show test notification: {:#}", e);
+                    }
+                });
             }
         });
     }

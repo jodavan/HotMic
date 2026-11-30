@@ -2,7 +2,7 @@
 //!
 //! Creates a TOPMOST layered window that can appear over fullscreen games.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -13,11 +13,12 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-    GetSystemMetrics, KillTimer, PostQuitMessage, RegisterClassW, SetLayeredWindowAttributes,
-    SetTimer, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, HMENU, HTTRANSPARENT,
-    LWA_ALPHA, MA_NOACTIVATE, MSG, SM_CXSCREEN, SM_CYSCREEN, SW_SHOWNOACTIVATE, WM_DESTROY,
-    WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    KillTimer, PostMessageW, PostQuitMessage, RegisterClassW, SetLayeredWindowAttributes,
+    SetTimer, ShowWindow, SystemParametersInfoW, TranslateMessage, CS_HREDRAW, CS_VREDRAW, HMENU,
+    LWA_ALPHA, MA_NOACTIVATE, MSG, SPI_GETWORKAREA, SW_SHOWNOACTIVATE,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_CLOSE, WM_DESTROY,
+    WM_MOUSEACTIVATE, WM_PAINT, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WS_VISIBLE,
 };
 
 /// Overlay window dimensions
@@ -29,6 +30,9 @@ const TIMER_ID: usize = 1;
 
 /// Whether the window class has been registered
 static CLASS_REGISTERED: AtomicBool = AtomicBool::new(false);
+
+/// The overlay currently on screen, so a new alert replaces it instead of stacking on it.
+static CURRENT_OVERLAY: AtomicIsize = AtomicIsize::new(0);
 
 /// Show overlay notification at bottom-right corner of screen
 /// Spawns a new thread to avoid blocking the main UI
@@ -63,14 +67,21 @@ fn show_overlay_inner(duration_ms: u64) -> anyhow::Result<()> {
             }
         }
 
-        // Calculate position (bottom-right corner)
-        let screen_width = GetSystemMetrics(SM_CXSCREEN);
-        let screen_height = GetSystemMetrics(SM_CYSCREEN);
-        let x = screen_width - OVERLAY_WIDTH - 20;
-        let y = screen_height - OVERLAY_HEIGHT - 60; // Above taskbar
+        // Bottom-right corner of the primary monitor's work area, which excludes the taskbar
+        let mut work_area = RECT::default();
+        SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            Some(&mut work_area as *mut RECT as *mut _),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )?;
+        let x = work_area.right - OVERLAY_WIDTH - 20;
+        let y = work_area.bottom - OVERLAY_HEIGHT - 20;
 
         // Create the overlay window with extended styles
-        let ex_style = WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+        // A layered window with WS_EX_TRANSPARENT passes mouse input to the windows below it,
+        // including other programs, so the alert never blocks the tray or a game.
+        let ex_style = WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT;
         let style = WS_POPUP | WS_VISIBLE;
 
         let hwnd = CreateWindowExW(
@@ -87,6 +98,12 @@ fn show_overlay_inner(duration_ms: u64) -> anyhow::Result<()> {
             instance,
             None,
         )?;
+
+        let previous = CURRENT_OVERLAY.swap(hwnd.0 as isize, Ordering::SeqCst);
+        if previous != 0 {
+            // The previous overlay lives on its own thread; WM_CLOSE makes it destroy itself there.
+            let _ = PostMessageW(HWND(previous as *mut _), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
 
         // Set window transparency (semi-transparent)
         SetLayeredWindowAttributes(hwnd, COLORREF(0), 230, LWA_ALPHA)?;
@@ -127,12 +144,9 @@ unsafe extern "system" fn overlay_wndproc(
             LRESULT(0)
         }
         WM_DESTROY => {
+            let _ = CURRENT_OVERLAY.compare_exchange(hwnd.0 as isize, 0, Ordering::SeqCst, Ordering::SeqCst);
             PostQuitMessage(0);
             LRESULT(0)
-        }
-        WM_NCHITTEST => {
-            // Allow clicks to pass through
-            LRESULT(HTTRANSPARENT as isize)
         }
         WM_MOUSEACTIVATE => {
             // Prevent activation when clicked
