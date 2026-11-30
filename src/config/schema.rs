@@ -94,6 +94,20 @@ impl Default for PopupConfig {
     }
 }
 
+/// Toast notification configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ToastConfig {
+    /// Show a Windows toast notification
+    pub enabled: bool,
+}
+
+impl Default for ToastConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
 /// Application configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -112,6 +126,8 @@ pub struct AppConfig {
     /// Popup overlay notification settings
     #[serde(default)]
     pub popup: PopupConfig,
+    /// Toast notification settings
+    pub toast: ToastConfig,
     /// Whether monitoring is enabled
     pub monitoring_enabled: bool,
     /// Start with Windows
@@ -127,6 +143,7 @@ impl Default for AppConfig {
             detection: DetectionConfig::default(),
             sound: SoundConfig::default(),
             popup: PopupConfig::default(),
+            toast: ToastConfig::default(),
             monitoring_enabled: true,
             start_with_windows: false,
         }
@@ -166,5 +183,6 @@ mod tests {
         assert!(config.sound.enabled);
         assert_eq!(config.sound.system_sound_path.as_deref(), Some(r"C:\Windows\Media\chimes.wav"));
         assert!(!config.popup.enabled);
+        assert!(config.toast.enabled, "files without a toast setting keep the toast on");
     }
 }

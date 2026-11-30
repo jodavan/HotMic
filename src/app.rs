@@ -1,5 +1,5 @@
 use crate::audio::AudioCapture;
-use crate::config::{self, AppConfig, PopupConfig, SoundConfig};
+use crate::config::{self, AppConfig, PopupConfig, SoundConfig, ToastConfig};
 use crate::detection::{DetectionEngine, DetectionState};
 use crate::keyboard;
 use crate::main_thread::{self, WM_APP_CONFIG_SAVED, WM_APP_SYNC_HOOKS};
@@ -343,8 +343,9 @@ impl App {
             log::warn!("MUTE DETECTED! PTT pressed but audio level is {:.1} dB (silent). Showing notification...", level_db);
             let sound = self.config.sound.clone();
             let popup = self.config.popup.clone();
+            let toast = self.config.toast.clone();
             // Off the main thread: it owns the low-level hooks, and Windows drops hooks that answer slowly.
-            std::thread::spawn(move || show_mute_alert(&sound, &popup));
+            std::thread::spawn(move || show_mute_alert(&sound, &popup, &toast));
         }
     }
 
@@ -374,7 +375,7 @@ impl App {
     }
 }
 
-fn show_mute_alert(sound: &SoundConfig, popup: &PopupConfig) {
+fn show_mute_alert(sound: &SoundConfig, popup: &PopupConfig, toast: &ToastConfig) {
     if let Err(e) = notification::play_notification_sound(sound) {
         log::error!("Failed to play notification sound: {}", e);
     }
@@ -384,7 +385,9 @@ fn show_mute_alert(sound: &SoundConfig, popup: &PopupConfig) {
         notification::show_overlay_notification(popup.display_duration_ms);
     }
 
-    if let Err(e) = notification::show_mute_warning() {
-        log::error!("Failed to show mute notification: {}", e);
+    if toast.enabled {
+        if let Err(e) = notification::show_mute_warning() {
+            log::error!("Failed to show mute notification: {:#}", e);
+        }
     }
 }
