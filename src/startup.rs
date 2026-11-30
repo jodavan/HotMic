@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
 use windows::Win32::System::Registry::{
@@ -16,12 +16,13 @@ fn run_value(exe: &Path) -> String {
 
 /// Set or remove the app from Windows startup
 pub fn set_start_with_windows(enable: bool) -> Result<()> {
-    set_entry(RUN_KEY, enable, &std::env::current_exe()?)
+    set_entry(RUN_KEY, enable, &std::env::current_exe)
 }
 
-fn set_entry(key: PCWSTR, enable: bool, exe: &Path) -> Result<()> {
+/// `exe` is looked up only when adding, so removing never depends on it.
+fn set_entry(key: PCWSTR, enable: bool, exe: &dyn Fn() -> std::io::Result<PathBuf>) -> Result<()> {
     if enable {
-        write_entry(key, &run_value(exe)).context("Failed to add HotMic to Windows startup")?;
+        write_entry(key, &run_value(&exe()?)).context("Failed to add HotMic to Windows startup")?;
         log::info!("Added HotMic to Windows startup");
     } else {
         let result = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key, VALUE_NAME) };
@@ -73,13 +74,14 @@ fn read_entry(key: PCWSTR) -> Result<Option<String>> {
 
 /// Whether Windows starts this copy of HotMic at sign-in, read from the Run key.
 pub fn starts_with_windows() -> Result<bool> {
-    starts_exe(RUN_KEY, &std::env::current_exe()?)
+    starts_exe(RUN_KEY, &std::env::current_exe)
 }
 
 /// Whether the value under `key` starts `exe`. A bare path written by v0.1.0 is rewritten quoted.
-fn starts_exe(key: PCWSTR, exe: &Path) -> Result<bool> {
+fn starts_exe(key: PCWSTR, exe: &dyn Fn() -> std::io::Result<PathBuf>) -> Result<bool> {
     let Some(value) = read_entry(key)? else { return Ok(false) };
-    match classify(&value, exe) {
+    // Looked up only once there is an entry, so having none never depends on it.
+    match classify(&value, &exe()?) {
         RunEntry::ThisExe => Ok(true),
         RunEntry::ThisExeUnquoted => {
             // Windows still starts it; rewrite it in the quoted form. If that fails the old
@@ -157,15 +159,30 @@ mod tests {
     #[test]
     fn a_v0_1_0_entry_is_rewritten_quoted_and_still_counts_as_on() {
         // A throwaway key under HKCU, never the real Run key
-        let parent = format!("Software\\HotMic-test-{}", std::process::id());
+        let parent = format!("Software\\HotMic-test-{}-rewrite", std::process::id());
         let test_key = TestKey(wide(&parent));
         let key_w = wide(&format!("{parent}\\Run"));
         let key = PCWSTR(key_w.as_ptr());
-        let exe = Path::new(r"C:\Tools\hotmic.exe");
+        let exe = || Ok(PathBuf::from(r"C:\Tools\hotmic.exe"));
 
         write_entry(key, r"C:\Tools\hotmic.exe").unwrap();
-        assert!(starts_exe(key, exe).unwrap());
+        assert!(starts_exe(key, &exe).unwrap());
         assert_eq!(read_entry(key).unwrap().as_deref(), Some(r#""C:\Tools\hotmic.exe""#));
+        assert_eq!(test_key.delete(), windows::Win32::Foundation::ERROR_SUCCESS);
+    }
+
+    #[test]
+    fn removing_and_reading_no_entry_do_not_need_the_exe_path() {
+        let parent = format!("Software\\HotMic-test-{}-noexe", std::process::id());
+        let test_key = TestKey(wide(&parent));
+        let key_w = wide(&format!("{parent}\\Run"));
+        let key = PCWSTR(key_w.as_ptr());
+        let no_exe = || Err(std::io::Error::other("exe path unavailable"));
+
+        assert!(!starts_exe(key, &no_exe).unwrap());
+        write_entry(key, r#""C:\Tools\hotmic.exe""#).unwrap();
+        set_entry(key, false, &no_exe).unwrap();
+        assert_eq!(read_entry(key).unwrap(), None);
         assert_eq!(test_key.delete(), windows::Win32::Foundation::ERROR_SUCCESS);
     }
 }
