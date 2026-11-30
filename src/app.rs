@@ -1,16 +1,17 @@
 use crate::audio::AudioCapture;
-use crate::config::{self, AppConfig};
+use crate::config::{self, AppConfig, PopupConfig, SoundConfig};
 use crate::detection::{DetectionEngine, DetectionState};
 use crate::keyboard;
+use crate::main_thread::{self, WM_APP_CONFIG_SAVED, WM_APP_SYNC_HOOKS};
 use crate::notification;
+use crate::startup;
 use crate::tray::{self, IconState, MenuAction};
 use crate::ui;
 
 use anyhow::Result;
-use muda::MenuEvent;
+use muda::{CheckMenuItem, MenuEvent};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc;
 use tray_icon::{TrayIcon, TrayIconBuilder};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -20,19 +21,22 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// How often detection runs while the PTT key is held.
 const DETECTION_INTERVAL_MS: u32 = 25;
 
-/// Application state
+/// Application state. The main thread owns the one live configuration; the settings
+/// window edits a copy and sends it back to be applied and saved here.
 pub struct App {
-    config: Arc<Mutex<AppConfig>>,
+    config: AppConfig,
     audio: Option<AudioCapture>,
     detection: DetectionEngine,
     tray: Option<TrayIcon>,
-    running: Arc<AtomicBool>,
-    monitoring_enabled: Arc<AtomicBool>,
+    monitoring_item: Option<CheckMenuItem>,
+    running: bool,
     last_ptt_state: bool,
     replaced_config_file: Option<PathBuf>,
     icon_state: Option<IconState>,
     /// Thread timer that drives detection while PTT is held; 0 when stopped.
     detection_timer: usize,
+    settings_tx: mpsc::Sender<AppConfig>,
+    settings_rx: mpsc::Receiver<AppConfig>,
 }
 
 impl App {
@@ -40,30 +44,23 @@ impl App {
     pub fn new() -> Result<Self> {
         let config::LoadedConfig { config, replaced_file } = config::load_config()?;
 
-        // Set up keyboard hook with configured PTT key
         keyboard::set_ptt_key(config.hotkey.virtual_key, config.hotkey.is_mouse_button);
-
-        // Create detection engine with config
-        let detection = DetectionEngine::new(
-            config.detection.grace_period_ms,
-            config.detection.sustained_silence_ms,
-            config.detection.notification_cooldown_ms,
-            config.detection.silence_threshold_db,
-        );
-
-        let monitoring_enabled = config.monitoring_enabled;
+        let detection = DetectionEngine::new(&config.detection);
+        let (settings_tx, settings_rx) = mpsc::channel();
 
         Ok(Self {
-            config: Arc::new(Mutex::new(config)),
+            config,
             audio: None,
             detection,
             tray: None,
-            running: Arc::new(AtomicBool::new(true)),
-            monitoring_enabled: Arc::new(AtomicBool::new(monitoring_enabled)),
+            monitoring_item: None,
+            running: true,
             last_ptt_state: false,
             replaced_config_file: replaced_file,
             icon_state: None,
             detection_timer: 0,
+            settings_tx,
+            settings_rx,
         })
     }
 
@@ -71,11 +68,11 @@ impl App {
     pub fn run(&mut self) -> Result<()> {
         log::info!("Starting HotMic...");
 
-        keyboard::set_main_thread();
-        keyboard::sync_hooks(self.monitoring_enabled.load(Ordering::SeqCst))?;
+        main_thread::register_current();
+        keyboard::sync_hooks(self.config.monitoring_enabled)?;
 
         // Initialize audio capture
-        self.init_audio()?;
+        self.init_audio();
 
         // Create tray icon
         self.init_tray()?;
@@ -99,14 +96,9 @@ impl App {
         Ok(())
     }
 
-    /// Initialize audio capture
-    fn init_audio(&mut self) -> Result<()> {
-        let device_id = {
-            let config = self.config.lock().unwrap();
-            config.audio_device_id.clone()
-        };
-
-        match AudioCapture::new(device_id.as_deref()) {
+    /// Open capture on the configured device
+    fn init_audio(&mut self) {
+        match AudioCapture::new(self.config.audio_device_id.as_deref()) {
             Ok(capture) => {
                 self.audio = Some(capture);
                 log::info!("Audio capture initialized");
@@ -116,15 +108,13 @@ impl App {
                 // Continue without audio - will show warning in tray
             }
         }
-
-        Ok(())
     }
 
     /// Initialize tray icon
     fn init_tray(&mut self) -> Result<()> {
-        let monitoring = self.config.lock().unwrap().monitoring_enabled;
+        let monitoring = self.config.monitoring_enabled;
 
-        let menu = tray::create_menu(monitoring)?;
+        let (menu, monitoring_item) = tray::create_menu(monitoring)?;
         let state = if monitoring { IconState::Idle } else { IconState::Disabled };
         let icon = tray::create_icon(state)?;
 
@@ -135,6 +125,7 @@ impl App {
             .build()?;
 
         self.tray = Some(tray);
+        self.monitoring_item = Some(monitoring_item);
         self.icon_state = Some(state);
         log::info!("Tray icon created");
 
@@ -169,21 +160,23 @@ impl App {
                 anyhow::bail!("GetMessageW failed: {}", windows::core::Error::from_win32());
             }
 
-            if msg.hwnd.is_invalid() && msg.message == keyboard::WM_APP_SYNC_HOOKS {
-                if let Err(e) = keyboard::sync_hooks(self.monitoring_enabled.load(Ordering::SeqCst)) {
-                    log::error!("Failed to update input hooks: {:#}", e);
+            match (msg.hwnd.is_invalid(), msg.message) {
+                (true, WM_APP_SYNC_HOOKS) => self.sync_hooks(),
+                (true, WM_APP_CONFIG_SAVED) => {
+                    while let Ok(config) = self.settings_rx.try_recv() {
+                        self.apply_config(config);
+                    }
                 }
-            } else {
-                unsafe {
+                _ => unsafe {
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
-                }
+                },
             }
 
             while let Ok(event) = menu_channel.try_recv() {
                 self.handle_menu_event(&event);
             }
-            if !self.running.load(Ordering::SeqCst) {
+            if !self.running {
                 break;
             }
 
@@ -191,6 +184,49 @@ impl App {
         }
 
         Ok(())
+    }
+
+    fn sync_hooks(&self) {
+        if let Err(e) = keyboard::sync_hooks(self.config.monitoring_enabled) {
+            log::error!("Failed to update input hooks: {:#}", e);
+        }
+    }
+
+    /// Make `config` the live configuration: apply every part of it to the running app, then save it.
+    fn apply_config(&mut self, config: AppConfig) {
+        if config.start_with_windows != self.config.start_with_windows {
+            if let Err(e) = startup::set_start_with_windows(config.start_with_windows) {
+                log::error!("Failed to update Windows startup entry: {:#}", e);
+            }
+        }
+        let device_changed = config.audio_device_id != self.config.audio_device_id;
+
+        keyboard::set_ptt_key(config.hotkey.virtual_key, config.hotkey.is_mouse_button);
+        self.detection.apply_config(&config.detection);
+        self.config = config;
+
+        if device_changed {
+            self.release_ptt();
+            self.audio = None;
+            self.init_audio();
+        }
+        self.apply_monitoring();
+        self.save_config();
+        log::info!("Settings applied");
+    }
+
+    fn apply_monitoring(&mut self) {
+        self.sync_hooks();
+        if let Some(item) = &self.monitoring_item {
+            item.set_checked(self.config.monitoring_enabled);
+        }
+        ui::set_monitoring(self.config.monitoring_enabled);
+        self.process_detection();
+    }
+
+    /// Save on the background save thread: this thread owns the hooks and must not wait on the disk.
+    fn save_config(&self) {
+        config::save_config_in_background(self.config.clone());
     }
 
     fn start_detection_timer(&mut self) {
@@ -211,29 +247,38 @@ impl App {
         }
     }
 
+    fn press_ptt(&mut self) {
+        self.detection.on_ptt_pressed();
+        if let Some(audio) = &self.audio {
+            let _ = audio.start();
+        }
+        self.start_detection_timer();
+        self.last_ptt_state = true;
+    }
+
+    fn release_ptt(&mut self) {
+        if !self.last_ptt_state {
+            return;
+        }
+        self.stop_detection_timer();
+        self.detection.on_ptt_released();
+        if let Some(audio) = &self.audio {
+            let _ = audio.stop();
+        }
+        self.last_ptt_state = false;
+    }
+
     /// Process PTT state and audio detection
     fn process_detection(&mut self) {
-        let monitoring = self.monitoring_enabled.load(Ordering::SeqCst);
+        let monitoring = self.config.monitoring_enabled;
         let ptt_pressed = monitoring && keyboard::is_ptt_pressed();
 
-        // Handle PTT state changes
         if ptt_pressed != self.last_ptt_state {
             if ptt_pressed {
-                self.detection.on_ptt_pressed();
-                // Start audio capture
-                if let Some(audio) = &self.audio {
-                    let _ = audio.start();
-                }
-                self.start_detection_timer();
+                self.press_ptt();
             } else {
-                self.stop_detection_timer();
-                self.detection.on_ptt_released();
-                // Stop audio capture
-                if let Some(audio) = &self.audio {
-                    let _ = audio.stop();
-                }
+                self.release_ptt();
             }
-            self.last_ptt_state = ptt_pressed;
         }
 
         if !ptt_pressed {
@@ -255,9 +300,10 @@ impl App {
 
         if should_notify {
             log::warn!("MUTE DETECTED! PTT pressed but audio level is {:.1} dB (silent). Showing notification...", level_db);
-            let config = self.config.clone();
+            let sound = self.config.sound.clone();
+            let popup = self.config.popup.clone();
             // Off the main thread: it owns the low-level hooks, and Windows drops hooks that answer slowly.
-            std::thread::spawn(move || show_mute_alert(&config));
+            std::thread::spawn(move || show_mute_alert(&sound, &popup));
         }
     }
 
@@ -265,60 +311,36 @@ impl App {
     fn handle_menu_event(&mut self, event: &MenuEvent) {
         match tray::parse_menu_event(event) {
             MenuAction::ToggleMonitoring => {
-                let enabled = !self.monitoring_enabled.load(Ordering::SeqCst);
-                self.monitoring_enabled.store(enabled, Ordering::SeqCst);
-                if let Err(e) = keyboard::sync_hooks(enabled) {
-                    log::error!("Failed to update input hooks: {:#}", e);
-                }
-
-                // Update config
-                if let Ok(mut config) = self.config.lock() {
-                    config.monitoring_enabled = enabled;
-                    config::save_config_in_background(config.clone());
-                }
-
-                log::info!("Monitoring {}", if enabled { "enabled" } else { "disabled" });
+                self.config.monitoring_enabled = !self.config.monitoring_enabled;
+                self.apply_monitoring();
+                self.save_config();
+                log::info!("Monitoring {}", if self.config.monitoring_enabled { "enabled" } else { "disabled" });
             }
             MenuAction::Settings => {
                 log::info!("Settings requested");
-                let config = self.config.lock().unwrap().clone();
-                ui::show_settings(config);
+                ui::show_settings(self.config.clone(), self.settings_tx.clone());
             }
             MenuAction::About => {
                 log::info!("About requested");
-                let config = self.config.lock().unwrap().clone();
-                ui::show_about(config);
+                ui::show_about(self.config.clone(), self.settings_tx.clone());
             }
             MenuAction::Exit => {
                 log::info!("Exit requested");
-                self.running.store(false, Ordering::SeqCst);
+                self.running = false;
             }
             MenuAction::None => {}
         }
     }
 }
 
-fn show_mute_alert(config: &Mutex<AppConfig>) {
-    // Reload config from file to get latest notification settings
-    let (sound_config, popup_config) = {
-        if let Ok(config::LoadedConfig { config: fresh_config, .. }) = config::load_config() {
-            let mut config = config.lock().unwrap();
-            config.sound = fresh_config.sound.clone();
-            config.popup = fresh_config.popup.clone();
-            (fresh_config.sound, fresh_config.popup)
-        } else {
-            let config = config.lock().unwrap();
-            (config.sound.clone(), config.popup.clone())
-        }
-    };
-
-    if let Err(e) = notification::play_notification_sound(&sound_config) {
+fn show_mute_alert(sound: &SoundConfig, popup: &PopupConfig) {
+    if let Err(e) = notification::play_notification_sound(sound) {
         log::error!("Failed to play notification sound: {}", e);
     }
 
     // Show popup overlay (TOPMOST for fullscreen games)
-    if popup_config.enabled {
-        notification::show_overlay_notification(popup_config.display_duration_ms);
+    if popup.enabled {
+        notification::show_overlay_notification(popup.display_duration_ms);
     }
 
     if let Err(e) = notification::show_mute_warning() {
