@@ -199,7 +199,7 @@ The sound notification feature scans `C:\Windows\Media` for available WAV files 
 - `keyboard/keys.rs` and `ui/settings_egui.rs` - the mouse table, key names, and hotkey capture rules
 - `startup.rs` - the quoted Run value
 
-Manual check: run the app, press the PTT key, and confirm the tray icon changes (gray → green when speaking). Mute the mic, hold PTT, and the alert should show after about 800 ms.
+Manual check: run the app, press the PTT key, and confirm the tray icon changes (gray → green when speaking). Mute the mic, hold PTT, and with the default settings the alert should show after about 800 ms (grace period plus sustained silence).
 
 ## Known Limitations
 

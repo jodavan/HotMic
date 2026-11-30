@@ -30,7 +30,7 @@ You can enable any combination of these in the settings.
 
 ## Features
 
-- **Instant Detection** - Alerts within 1 second of pressing PTT with no audio
+- **Fast Detection** - With the default settings, alerts about 0.8 seconds after you press PTT with no audio (the grace period plus the silence time, both set in Settings)
 - **Multiple Alert Types** - Popup overlay, sound, and/or toast notifications
 - **Lightweight** - Minimal CPU and memory usage
 - **Works with Any App** - Discord, TeamSpeak, Zoom, games - anything using PTT
