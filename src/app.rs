@@ -118,7 +118,7 @@ impl App {
         let monitoring = self.config.monitoring_enabled;
 
         let (menu, monitoring_item) = tray::create_menu(monitoring)?;
-        let state = if monitoring { IconState::Idle } else { IconState::Disabled };
+        let state = self.idle_icon_state();
         let icon = tray::create_icon(state)?;
 
         let tray = TrayIconBuilder::new()
@@ -250,13 +250,42 @@ impl App {
         }
     }
 
-    fn press_ptt(&mut self) {
-        self.detection.on_ptt_pressed();
-        if let Some(audio) = &self.audio {
-            let _ = audio.start();
+    /// Icon while PTT is not held
+    fn idle_icon_state(&self) -> IconState {
+        if !self.config.monitoring_enabled {
+            IconState::Disabled
+        } else if self.audio.is_none() {
+            IconState::Warning
+        } else {
+            IconState::Idle
         }
-        self.start_detection_timer();
+    }
+
+    fn press_ptt(&mut self) {
         self.last_ptt_state = true;
+        if self.audio.is_none() {
+            // Reopen after a failure; a microphone may have been plugged back in.
+            self.init_audio();
+        }
+        let Some(audio) = &self.audio else {
+            self.update_tray_icon(IconState::Warning);
+            return;
+        };
+        if let Err(e) = audio.start() {
+            self.audio_failed(e);
+            return;
+        }
+        self.detection.on_ptt_pressed();
+        self.start_detection_timer();
+    }
+
+    /// Stop detection for this press and drop the capture; the next press reopens it.
+    fn audio_failed(&mut self, error: anyhow::Error) {
+        log::error!("Microphone capture failed: {:#}", error);
+        self.stop_detection_timer();
+        self.detection.on_ptt_released();
+        self.audio = None;
+        self.update_tray_icon(IconState::Warning);
     }
 
     fn release_ptt(&mut self) {
@@ -265,8 +294,11 @@ impl App {
         }
         self.stop_detection_timer();
         self.detection.on_ptt_released();
-        if let Some(audio) = &self.audio {
-            let _ = audio.stop();
+        if let Some(Err(e)) = self.audio.as_ref().map(|audio| audio.stop()) {
+            // A capture that failed to stop still counts as started; drop it so the next
+            // press opens a fresh one.
+            log::error!("Failed to stop microphone capture: {:#}", e);
+            self.audio = None;
         }
         self.last_ptt_state = false;
     }
@@ -285,13 +317,20 @@ impl App {
         }
 
         if !ptt_pressed {
-            self.update_tray_icon(if monitoring { IconState::Idle } else { IconState::Disabled });
+            self.update_tray_icon(self.idle_icon_state());
             return;
         }
 
         // Read audio level and update detection
+        if self.detection_timer == 0 {
+            return; // detection stopped for this press
+        }
         let Some(audio) = &self.audio else { return };
-        let Ok(level_db) = audio.read_level() else { return };
+        let level_db = match audio.read_level() {
+            Ok(Some(level_db)) => level_db,
+            Ok(None) => return,
+            Err(e) => return self.audio_failed(e),
+        };
         let should_notify = self.detection.on_audio_level(level_db);
 
         let icon_state = match self.detection.state() {
