@@ -1,3 +1,4 @@
+use super::keys::MOUSE_BUTTONS;
 use crate::main_thread::{self, WM_APP_PTT_CHANGED, WM_APP_SYNC_HOOKS};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
@@ -104,14 +105,9 @@ pub fn sync_hooks(monitoring_enabled: bool) -> anyhow::Result<()> {
 fn configured_key_is_down() -> bool {
     let code = PTT_KEY.load(Ordering::SeqCst);
     let vk = if PTT_IS_MOUSE.load(Ordering::SeqCst) {
-        // Hook button numbers: 1 Left, 2 Right, 3 Middle, 4 X1, 5 X2
-        match code {
-            1 => 0x01,
-            2 => 0x02,
-            3 => 0x04,
-            4 => 0x05,
-            5 => 0x06,
-            _ => return false,
+        match MOUSE_BUTTONS.iter().find(|b| b.code == code) {
+            Some(button) => button.vk,
+            None => return false,
         }
     } else {
         code
