@@ -20,11 +20,12 @@ pub const MOUSE_BUTTONS: [MouseButton; 5] = [
     MouseButton { code: 5, vk: 0x06, name: "Mouse 5 (Forward)" },
 ];
 
-/// Virtual keys the capture scans. The low-level keyboard hook reports left/right-specific
-/// codes, so the generic Shift, Ctrl and Alt codes (0x10-0x12) are left out: a key captured
-/// as one of them could never match. Mouse virtual keys are covered by `MOUSE_BUTTONS`.
+/// Virtual keys the capture scans: Ctrl+Break (0x03) and 0x08-0xFE. The low-level keyboard
+/// hook reports left/right-specific codes, so the generic Shift, Ctrl and Alt codes
+/// (0x10-0x12) are left out: a key captured as one of them could never match. Mouse virtual
+/// keys are covered by `MOUSE_BUTTONS`.
 pub fn capturable_keyboard_vks() -> impl Iterator<Item = u32> {
-    (0x08u32..=0xFE).filter(|vk| !matches!(vk, 0x10..=0x12 | 0xE7))
+    std::iter::once(0x03).chain((0x08u32..=0xFE).filter(|vk| !matches!(vk, 0x10..=0x12 | 0xE7)))
 }
 
 /// Get human-readable name for a PTT key
@@ -38,6 +39,7 @@ pub fn key_name(code: u32, is_mouse: bool) -> String {
     }
 
     match code {
+        0x03 => "Ctrl+Break".to_string(),
         0x08 => "Backspace".to_string(),
         0x09 => "Tab".to_string(),
         0x0D => "Enter".to_string(),
@@ -105,7 +107,7 @@ mod tests {
     #[test]
     fn capture_covers_letters_digits_space_and_arrows_but_not_generic_modifiers() {
         let vks: Vec<u32> = capturable_keyboard_vks().collect();
-        for vk in [0x41, 0x5A, 0x30, 0x39, 0x20, 0x25, 0x28, 0x13, 0x14, 0x7C, 0x87, 0xA0, 0xA5] {
+        for vk in [0x03, 0x41, 0x5A, 0x30, 0x39, 0x20, 0x25, 0x28, 0x13, 0x14, 0x7C, 0x87, 0xA0, 0xA5] {
             assert!(vks.contains(&vk), "missing {vk:#x}");
         }
         for vk in [0x01, 0x02, 0x04, 0x05, 0x06, 0x10, 0x11, 0x12] {
@@ -120,6 +122,7 @@ mod tests {
         assert_eq!(key_name(0x20, false), "Space");
         assert_eq!(key_name(0x7C, false), "F13");
         assert_eq!(key_name(0x13, false), "Pause");
+        assert_eq!(key_name(0x03, false), "Ctrl+Break");
         assert_eq!(key_name(0xFF, false), "Key 0xFF");
     }
 }
