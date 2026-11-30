@@ -135,24 +135,37 @@ mod tests {
         assert_eq!(classify(r#""C:\Other\hotmic.exe""#, exe), RunEntry::Other);
     }
 
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    /// A throwaway key under HKCU. Dropping it deletes it, also when the test panics.
+    struct TestKey(Vec<u16>);
+
+    impl TestKey {
+        fn delete(&self) -> windows::Win32::Foundation::WIN32_ERROR {
+            unsafe { windows::Win32::System::Registry::RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(self.0.as_ptr())) }
+        }
+    }
+
+    impl Drop for TestKey {
+        fn drop(&mut self) {
+            let _ = self.delete();
+        }
+    }
+
     #[test]
     fn a_v0_1_0_entry_is_rewritten_quoted_and_still_counts_as_on() {
-        // A throwaway key under HKCU, not the real Run key
+        // A throwaway key under HKCU, never the real Run key
         let parent = format!("Software\\HotMic-test-{}", std::process::id());
-        let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
-        let parent_w = wide(&parent);
+        let test_key = TestKey(wide(&parent));
         let key_w = wide(&format!("{parent}\\Run"));
         let key = PCWSTR(key_w.as_ptr());
         let exe = Path::new(r"C:\Tools\hotmic.exe");
 
         write_entry(key, r"C:\Tools\hotmic.exe").unwrap();
-        let on = starts_exe(key, exe);
-        let stored = read_entry(key);
-        unsafe {
-            let _ = windows::Win32::System::Registry::RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(parent_w.as_ptr()));
-        }
-
-        assert!(on.unwrap());
-        assert_eq!(stored.unwrap().as_deref(), Some(r#""C:\Tools\hotmic.exe""#));
+        assert!(starts_exe(key, exe).unwrap());
+        assert_eq!(read_entry(key).unwrap().as_deref(), Some(r#""C:\Tools\hotmic.exe""#));
+        assert_eq!(test_key.delete(), windows::Win32::Foundation::ERROR_SUCCESS);
     }
 }
