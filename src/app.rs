@@ -198,11 +198,13 @@ impl App {
     }
 
     /// Make `config` the live configuration: apply every part of it to the running app, then save it.
-    fn apply_config(&mut self, config: AppConfig) {
+    fn apply_config(&mut self, mut config: AppConfig) {
         let startup_changed = config.start_with_windows != self.config.start_with_windows;
         if startup_changed {
             if let Err(e) = startup::set_start_with_windows(config.start_with_windows) {
                 log::error!("Failed to update Windows startup entry: {:#}", e);
+                // Keep the last confirmed value; the read-back below can fail too.
+                config.start_with_windows = self.config.start_with_windows;
             }
         }
         let device_changed = config.audio_device_id != self.config.audio_device_id;
