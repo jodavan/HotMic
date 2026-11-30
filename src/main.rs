@@ -177,4 +177,40 @@ mod tests {
         writer.finish();
         assert_eq!(&*file.0.lock().unwrap(), b"one\ntwo\n");
     }
+
+    /// A file whose first write waits until the test opens the gate (or 3 s pass), like a
+    /// stalled disk.
+    struct Stalled {
+        gate: Option<std::sync::mpsc::Receiver<()>>,
+        file: Shared,
+    }
+    impl Write for Stalled {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if let Some(gate) = self.gate.take() {
+                let _ = gate.recv_timeout(std::time::Duration::from_secs(3));
+            }
+            self.file.write(buf)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn logging_does_not_wait_for_a_stalled_file_and_exit_writes_everything() {
+        let file = Shared::default();
+        let (open_gate, gate) = std::sync::mpsc::channel();
+        let (mut log, writer) = LogWriter::spawn(Stalled { gate: Some(gate), file: file.clone() });
+
+        let started = std::time::Instant::now();
+        log.write_all(b"one\n").unwrap();
+        log.write_all(b"two\n").unwrap();
+        // The file write is still stalled, but logging has already returned.
+        assert!(started.elapsed() < std::time::Duration::from_millis(500));
+        assert!(file.0.lock().unwrap().is_empty());
+
+        open_gate.send(()).unwrap();
+        writer.finish();
+        assert_eq!(&*file.0.lock().unwrap(), b"one\ntwo\n");
+    }
 }
