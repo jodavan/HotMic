@@ -19,6 +19,9 @@ static WINDOW_THREAD_SPAWNED: AtomicBool = AtomicBool::new(false);
 /// Channel to send show commands to the existing window
 static SHOW_CHANNEL: Mutex<Option<mpsc::Sender<ShowCommand>>> = Mutex::new(None);
 
+/// The window's egui context, so other threads can wake it after sending a command
+static EGUI_CONTEXT: Mutex<Option<egui::Context>> = Mutex::new(None);
+
 /// Window title used for FindWindow
 const WINDOW_TITLE: &str = "HotMic Settings";
 
@@ -54,6 +57,10 @@ pub fn set_monitoring(enabled: bool) {
         if let Some(tx) = guard.as_ref() {
             let _ = tx.send(ShowCommand::Monitoring(enabled));
         }
+    }
+    // egui only runs update on a repaint, so wake it to show the new value now.
+    if let Some(ctx) = EGUI_CONTEXT.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
+        ctx.request_repaint();
     }
 }
 
@@ -119,6 +126,7 @@ fn show_settings_tab(config: AppConfig, saved: mpsc::Sender<AppConfig>, initial:
             options,
             Box::new(move |cc| {
                 cc.egui_ctx.set_visuals(egui::Visuals::dark());
+                *EGUI_CONTEXT.lock().unwrap_or_else(|p| p.into_inner()) = Some(cc.egui_ctx.clone());
                 Ok(Box::new(SettingsApp::new(config, initial, rx, saved)))
             }),
         );
