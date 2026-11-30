@@ -20,7 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
 /// Ensure only one instance of the application runs
 fn ensure_single_instance() -> Result<Option<HANDLE>> {
     unsafe {
-        let mutex = CreateMutexW(None, true, w!("Global\\HotMic_SingleInstance"))?;
+        let mutex = CreateMutexW(None, true, w!("Local\\HotMic_SingleInstance"))?;
 
         // Check if another instance is already running
         if GetLastError().0 == 183 {
