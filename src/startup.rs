@@ -63,12 +63,39 @@ pub fn starts_with_windows() -> Result<bool> {
     result.ok().context("Failed to read the Windows startup entry")?;
     let len = (size as usize / 2).saturating_sub(1);
     let value = String::from_utf16_lossy(&buffer[..len]);
-    Ok(starts_this_exe(&value, &std::env::current_exe()?))
+    match classify(&value, &std::env::current_exe()?) {
+        RunEntry::ThisExe => Ok(true),
+        RunEntry::ThisExeUnquoted => {
+            // Windows still starts it; rewrite it in the quoted form. If that fails the old
+            // value stays and still works, so report it and carry on.
+            match set_start_with_windows(true) {
+                Ok(()) => log::info!("Rewrote the Windows startup entry from v0.1.0 with quotes"),
+                Err(e) => log::error!("Failed to rewrite the v0.1.0 startup entry: {:#}", e),
+            }
+            Ok(true)
+        }
+        RunEntry::Other => Ok(false),
+    }
 }
 
-/// Whether a Run value starts `exe`: the quoted form written now, or the bare path v0.1.0 wrote.
-fn starts_this_exe(value: &str, exe: &Path) -> bool {
-    value == run_value(exe) || value == exe.display().to_string()
+/// How a Run value relates to this exe.
+#[derive(Debug, PartialEq)]
+enum RunEntry {
+    /// The quoted value written now
+    ThisExe,
+    /// The bare path v0.1.0 wrote
+    ThisExeUnquoted,
+    Other,
+}
+
+fn classify(value: &str, exe: &Path) -> RunEntry {
+    if value == run_value(exe) {
+        RunEntry::ThisExe
+    } else if value == exe.display().to_string() {
+        RunEntry::ThisExeUnquoted
+    } else {
+        RunEntry::Other
+    }
 }
 
 #[cfg(test)]
@@ -86,9 +113,9 @@ mod tests {
     #[test]
     fn recognizes_the_quoted_and_the_v0_1_0_unquoted_value() {
         let exe = Path::new(r"C:\Tools\hotmic.exe");
-        assert!(starts_this_exe(r#""C:\Tools\hotmic.exe""#, exe));
-        // v0.1.0 wrote the bare path
-        assert!(starts_this_exe(r"C:\Tools\hotmic.exe", exe));
-        assert!(!starts_this_exe(r#""C:\Other\hotmic.exe""#, exe));
+        assert_eq!(classify(r#""C:\Tools\hotmic.exe""#, exe), RunEntry::ThisExe);
+        // v0.1.0 wrote the bare path; it still starts this exe and is rewritten quoted
+        assert_eq!(classify(r"C:\Tools\hotmic.exe", exe), RunEntry::ThisExeUnquoted);
+        assert_eq!(classify(r#""C:\Other\hotmic.exe""#, exe), RunEntry::Other);
     }
 }
