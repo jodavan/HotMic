@@ -63,6 +63,8 @@ cargo run --locked
 
 1. Right-click the tray icon and open **Settings**. On the **Hotkey** tab, select
    the intended microphone and use **Capture...** to set the PTT key.
+   Close Settings to save and apply the captured key before continuing. If you
+   change notification options for a check, close Settings again before repeating it.
 2. With monitoring enabled and the mic unmuted, hold PTT and speak. Verify that
    HotMic detects speech without a mute alert.
 3. Hardware-mute the mic, hold PTT, and verify an alert after the configured grace
