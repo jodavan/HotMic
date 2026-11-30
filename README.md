@@ -36,7 +36,7 @@ You can enable any combination of these in the settings.
 - **Works with Any App** - Discord, TeamSpeak, Zoom, games - anything using PTT
 - **System Tray** - Runs quietly in the background
 - **Built-in Settings UI** - Configure everything via right-click menu
-- **Any Key Support** - Works with ALL keys including Pause/Break, F13-F24, and mouse buttons
+- **Any Key Support** - Any keyboard key, including Pause/Break and F13-F24, or any mouse button
 - **No Installation** - Single .exe file, just run it
 
 ---
@@ -49,16 +49,19 @@ You can enable any combination of these in the settings.
 
 ### Configure Your PTT Key
 
-Right-click the tray icon → **Settings** → Click "Change Hotkey" → Press any key
+Right-click the tray icon → **Settings** → click **Capture...** → press the key or mouse button → **Save**
 
-Supports keyboard keys, mouse buttons (Mouse 4/5), and special keys like Pause/Break and F13-F24.
+Supports keyboard keys, mouse buttons (Middle, Mouse 4/5), and special keys like Pause/Break and F13-F24. Left and right Shift, Ctrl and Alt count as separate keys.
 
 ### Configure Alerts
 
 In Settings, go to the **Notifications** tab to:
-- Enable/disable the popup overlay
+- Enable/disable the popup overlay and set how long it stays
 - Enable/disable sound alerts
 - Choose a Windows system sound or pick your own WAV file
+- Enable/disable the toast notification
+
+Changes take effect when you click **Save**; **Cancel** or closing the window discards them.
 
 ### Windows SmartScreen Warning
 
@@ -115,7 +118,7 @@ HotMic:
 - Does NOT record audio
 - Does NOT send data anywhere
 - Only measures volume levels locally
-- Stores settings in `%APPDATA%\HotMic\config.json`
+- Stores settings in `%APPDATA%\HotMic\config.json` and a log of its own activity in `%APPDATA%\HotMic\hotmic.log`
 
 ---
 

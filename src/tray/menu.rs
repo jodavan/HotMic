@@ -18,8 +18,8 @@ pub enum MenuAction {
     None,
 }
 
-/// Create the tray context menu (simplified)
-pub fn create_menu(monitoring_enabled: bool, _start_with_windows: bool) -> anyhow::Result<Menu> {
+/// Create the tray context menu. Returns the menu and its monitoring check item.
+pub fn create_menu(monitoring_enabled: bool) -> anyhow::Result<(Menu, CheckMenuItem)> {
     let menu = Menu::new();
 
     // Monitoring toggle
@@ -48,7 +48,7 @@ pub fn create_menu(monitoring_enabled: bool, _start_with_windows: bool) -> anyho
     let exit_item = MenuItem::with_id(menu_ids::EXIT, "Exit", true, None);
     menu.append(&exit_item)?;
 
-    Ok(menu)
+    Ok((menu, monitoring_item))
 }
 
 /// Parse menu event into action

@@ -1577,20 +1577,18 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "hotmic"
-version = "0.2.4"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "dirs 5.0.1",
  "eframe",
  "egui",
  "env_logger",
- "image",
  "log",
  "muda",
  "rfd",
  "serde",
  "serde_json",
- "thiserror 1.0.69",
  "tray-icon",
  "windows",
  "winit",

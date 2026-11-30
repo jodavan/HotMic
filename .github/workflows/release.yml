@@ -23,13 +23,27 @@ jobs:
         with:
           toolchain: stable
 
-      - name: Build release
-        run: cargo build --release
-
       - name: Get version from tag
         id: version
         shell: bash
         run: echo "VERSION=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
+
+      - name: Check tag matches Cargo.toml version
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          crate_version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[0].version')
+          if [ "v$crate_version" != "$TAG" ]; then
+            echo "Tag $TAG does not match Cargo.toml version $crate_version" >&2
+            exit 1
+          fi
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build release
+        run: cargo build --release --locked
 
       - name: Create Release
         uses: softprops/action-gh-release@a06a81a03ee405af7f2048a818ed3f03bbf83c7b  # v2
